@@ -1892,7 +1892,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
 /// another, and one that exits when an answer reaches it after `shutdown`
 /// would otherwise get a verdict that depends on lspcheck's timing.
 async fn finish_startup(ctx: &mut Ctx<'_>) {
-    ctx.s.drain(Instant::now() + Duration::from_millis(300)).await;
+    ctx.s.serve_for(Duration::from_millis(300)).await;
 }
 
 /// Why a reply to `shutdown` breaks L4, if it does. LSP's result is null,

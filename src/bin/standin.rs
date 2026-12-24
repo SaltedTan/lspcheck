@@ -181,8 +181,12 @@ const FAULTS: &[(&str, &str)] = &[
     ("exit-on-shutdown", "exit right after replying to shutdown"),
     ("crash-after-shutdown", "answer shutdown, then exit without replying to the next request"),
     (
+        "slow-reader-at-startup",
+        "lawful: with the first probe's answer ask for the setting \"large\", then read nothing for a second",
+    ),
+    (
         "startup-request-chain",
-        "after initialized, send five requests, each once the last is answered, and exit if an answer comes after shutdown",
+        "after initialized, send eight requests, each once the last is answered, and exit if an answer comes after shutdown",
     ),
     (
         "close-stdin-before-initialize-reply",
@@ -972,7 +976,7 @@ fn main() {
                     eprintln!("standin: an answer came after shutdown");
                     std::process::exit(1);
                 }
-                if let Some(n) = msg.get("id").and_then(Value::as_i64).filter(|n| (901..905).contains(n)) {
+                if let Some(n) = msg.get("id").and_then(Value::as_i64).filter(|n| (901..908).contains(n)) {
                     out.frame(&chained_request(n + 1));
                 }
             }
@@ -2636,6 +2640,13 @@ fn main() {
                 "error": {"code": "-32601", "message": "method not found"}
             })),
             m if m.starts_with("$/") && fault("ignore-dollar-request") => {}
+            "lspcheck/probe" if fault("slow-reader-at-startup") && !probed => {
+                probed = true;
+                let mut bytes = out.encode(&err(&id, -32601, "method not found"));
+                bytes.extend(out.encode(&json!({"jsonrpc": "2.0", "id": "large", "method": "workspace/configuration", "params": {"items": [{"section": "large"}]}})));
+                out.raw(&bytes);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             "lspcheck/probe" if fault("inflated-on-first-probe") && !probed => {
                 probed = true;
                 out.raw(b"Content-Length: 2097152\r\n\r\n{\"jsonrpc\":\"2.0\",");

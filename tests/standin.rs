@@ -2032,6 +2032,7 @@ fn the_workspace_uri_names_the_real_path() {
     let real = real.to_str().unwrap();
     let parent = lspcheck::checks::file_uri(std::path::Path::new(real.strip_prefix(r"\\?\").unwrap_or(real)));
     let root = sent[0]["rootUri"].as_str().unwrap();
+    let parent = parent.trim_end_matches('/');
     assert!(root.starts_with(&format!("{parent}/lspcheck-")), "{root} isn't in {parent}");
     assert_eq!(sent[0]["workspaceFolders"][0]["uri"], root);
 }
@@ -2111,6 +2112,15 @@ fn requests_the_server_makes_at_startup_are_answered_before_shutdown() {
     // exits if an answer reaches it after shutdown.
     let r = run(&["--fault", "startup-request-chain"], &["--only", "L4,L5"]);
     expect(&r, "L4", "pass");
+    expect(&r, "L5", "pass");
+}
+
+#[test]
+fn an_answer_begun_before_shutdown_is_written_whole() {
+    // The answer is larger than a pipe holds, so it can't be written until
+    // the server reads again, long after lspcheck stopped waiting for more.
+    let (path, _keep) = profile(&format!("[client]\nconfiguration = {{ large = \"{}\" }}\n", "x".repeat(1 << 20)));
+    let r = run(&["--fault", "slow-reader-at-startup"], &["--profile", path.to_str().unwrap(), "--only", "L5"]);
     expect(&r, "L5", "pass");
 }
 
