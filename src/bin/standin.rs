@@ -717,6 +717,19 @@ fn main() {
         Some("--orphan-reply") => return orphan_reply(args[1].parse().unwrap(), &args[2]),
         Some("--reply-after-input") => return reply_after_input(&args[1]),
         Some("--half-frame-child") => return half_frame_child(),
+        Some("--hold-connections") => {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--hold-connection", &args[1]])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            hold_connection(&args[1]);
+            let _ = child.wait();
+            return;
+        }
+        Some("--hold-connection") => return hold_connection(&args[1]),
         _ => {}
     }
     let mut faults = Vec::new();
@@ -3469,6 +3482,14 @@ fn await_reparenting(parent: u32) {
     }
     #[cfg(not(unix))]
     let _ = parent;
+}
+
+/// Connects to `address`, says so, and holds the connection for two minutes. It
+/// leaves stdin and stdout alone, so losing lspcheck can't end it.
+fn hold_connection(address: &str) {
+    let mut connection = std::net::TcpStream::connect(address).unwrap();
+    connection.write_all(b"started\n").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(120));
 }
 
 /// Starts a leftover child with `stdin` and waits until it has set itself up.

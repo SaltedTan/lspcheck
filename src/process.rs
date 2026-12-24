@@ -23,7 +23,10 @@
 //! a process lspcheck started itself. Otherwise a descendant that left the
 //! group and outlived its parent can't be found, and [`Coverage`] says so.
 //!
-//! On Windows only the server process itself is tracked so far.
+//! On Windows only the server process itself is tracked so far. lspcheck puts
+//! itself in a job object there ([`stop_children_with_lspcheck`]), which stops
+//! the server and its descendants once lspcheck is gone, but isn't used to find
+//! leftovers.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -146,6 +149,60 @@ pub fn enable_subreaper() -> bool {
     let ok = false;
     SUBREAPER.store(ok, Ordering::SeqCst);
     ok
+}
+
+/// Makes Windows stop every process lspcheck starts, and theirs, once lspcheck
+/// is gone, however it ends. Call once, early, before starting any. On Unix
+/// the sentinel does it, so this does nothing there.
+pub fn stop_children_with_lspcheck() {
+    #[cfg(windows)]
+    job::join_kill_on_close();
+}
+
+#[cfg(windows)]
+mod job {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// Puts lspcheck in a job that Windows ends with its last handle. lspcheck
+    /// holds the only one until it is gone. A process is in its parent's job
+    /// from the start, so a server's children can't slip out by starting
+    /// before lspcheck has seen the server. If any step fails, lspcheck runs
+    /// without the job.
+    pub fn join_kill_on_close() {
+        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+            BasicLimitInformation: windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // SAFETY: `limits` is the structure this information class takes, with
+        // its size, and outlives the call; the handles are the job's own and
+        // the current process's pseudo-handle. The job has no name and its
+        // handle isn't inheritable, so no other process can hold it open.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return;
+            }
+            let set = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                size_of_val(&limits) as u32,
+            );
+            // Joined last: closing the handle of a job lspcheck is in would
+            // end lspcheck.
+            if set == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
+                CloseHandle(job);
+            }
+        }
+    }
 }
 
 /// What a leftover search can see right now.

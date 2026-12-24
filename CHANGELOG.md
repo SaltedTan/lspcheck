@@ -18,6 +18,9 @@
 - On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now removes the
   scenario's temporary workspace once the server's process group has been killed. A workspace recreated by `replay`
   still stays, as does a scenario's temporary workspace on Windows.
+- On Windows, stopping lspcheck partway (Ctrl-C, a cancelled CI job, or forced termination) now stops the server and
+  its descendants, via a job object whose processes end with lspcheck. Before, a server that ignores the end of its
+  input was left running. A scenario's temporary workspace (or one recreated by `replay`) still stays on Windows.
 
 ## 0.7.1 (2026-12-24)
 
