@@ -1551,9 +1551,10 @@ impl Ctx<'_> {
         );
     }
 
-    /// `initialize` params with the profile's `initializationOptions` and
-    /// client capabilities, if any, and without `workspaceFolders` when those
-    /// capabilities say the client has none.
+    /// `initialize` params with the profile's `initializationOptions` and its
+    /// changes to the client capabilities, if any, and without
+    /// `workspaceFolders` unless the resulting capabilities say the client
+    /// has them.
     fn with_profile(&self, mut params: Value) -> Value {
         if let Some(options) = &self.cfg.initialization_options {
             params["initializationOptions"] = options.clone();
@@ -8352,7 +8353,7 @@ pub fn merge_patch(target: &mut Value, patch: &Value) {
 }
 
 /// The client capabilities each scenario's initialize starts from, before a
-/// profile's are merged in, with the scenarios that send each set.
+/// profile changes them, with the scenarios that send each set.
 pub fn client_capability_sets() -> Vec<(Vec<&'static str>, Value)> {
     // The capabilities don't depend on the workspace, only the URIs do.
     let root = Path::new("/workspace");

@@ -222,4 +222,5 @@ The workflow ran three times on the change that added the jobs (2026-11-15, one 
 file. gopls's D1 was `pass` in the runs inspected, and lua-language-server's documents-scenario D1 and D3 took both of
 their recorded values (`fail` in one run, `pass` in another), as in its default job; its mutation-scenario checks
 passed. A mutation job took 1 to 4 minutes, at most about a minute longer than its server's default job; lemminx's was
-the longest (about 4 minutes, its `initialize` timeouts).
+the longest (about 4 minutes, its `initialize` timeouts). These runs came before lemminx's profile removed
+`textDocument.moniker`, so its file then recorded `ERROR` for M1 to M3 and K1.
