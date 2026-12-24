@@ -542,6 +542,9 @@ pub struct Config {
     pub exit_timeout: Duration,
     /// How long descendants may take to exit after the server does.
     pub leftover_grace: Duration,
+    /// How long L4 and L5 go on answering the server's requests before they
+    /// send `shutdown`.
+    pub startup_settle: Duration,
     /// Size of R3's document, in MiB.
     pub large_document_mib: usize,
     pub max_body: usize,
@@ -1892,7 +1895,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
 /// another, and one that exits when an answer reaches it after `shutdown`
 /// would otherwise get a verdict that depends on lspcheck's timing.
 async fn finish_startup(ctx: &mut Ctx<'_>) {
-    ctx.s.serve_for(Duration::from_millis(300)).await;
+    ctx.s.serve_for(ctx.cfg.startup_settle).await;
 }
 
 /// Why a reply to `shutdown` breaks L4, if it does. LSP's result is null,
@@ -8696,6 +8699,7 @@ mod tests {
             startup_timeout: Duration::from_secs(5),
             exit_timeout: Duration::from_secs(5),
             leftover_grace: Duration::from_millis(200),
+            startup_settle: Duration::from_millis(300),
             large_document_mib: 1,
             max_body: 1024,
             max_output: 1024,

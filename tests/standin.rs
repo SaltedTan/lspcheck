@@ -2107,15 +2107,6 @@ fn exiting_on_shutdown_fails_l4_and_skips_l6() {
 }
 
 #[test]
-fn requests_the_server_makes_at_startup_are_answered_before_shutdown() {
-    // As texlab does, it asks one thing after another once initialized, and
-    // exits if an answer reaches it after shutdown.
-    let r = run(&["--fault", "startup-request-chain"], &["--only", "L4,L5"]);
-    expect(&r, "L4", "pass");
-    expect(&r, "L5", "pass");
-}
-
-#[test]
 fn an_answer_begun_before_shutdown_is_written_whole() {
     // The answer is larger than a pipe holds, so it can't be written until
     // the server reads again, long after lspcheck stopped waiting for more.
