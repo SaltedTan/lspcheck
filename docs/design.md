@@ -848,9 +848,9 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
 Single crate, `src/` modules:
 - `transport`: incremental frame reader over raw bytes (records everything, bounded frame size, typed framing
   errors), frame writer able to split or coalesce on purpose.
-- `process`: spawn with a dedicated process group (Unix) or Job object (Windows). A small sentinel process joins the
-  group first so the PGID can't be recycled while we scan for descendants (the reuse bug virgil-lsp hit), and kills the
-  group if lspcheck itself is stopped before it has cleaned up, by any signal. Kill escalation:
+- `process`: spawn with a dedicated process group (Unix) or Job object (Windows). On Unix a small sentinel process
+  joins the group first so the PGID can't be recycled while we scan for descendants (the reuse bug virgil-lsp hit), and
+  kills the group if lspcheck itself is stopped before it has cleaned up, by any signal. Kill escalation:
   SIGTERM, grace, SIGKILL. Descendant scan: Linux `/proc`, macOS `proc_listpids`, Windows job process list.
 - `session`: tokio tasks for stdout (parsed there, so framing evidence is complete even if replies aren't consumed)
   and stderr (always drained); stdin writes bounded by a deadline. Generated request ids are random positive 31-bit
