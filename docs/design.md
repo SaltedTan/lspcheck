@@ -14,6 +14,9 @@ v0.7.0: a profile's [`[client.capabilities]`](#profiles-optional-toml) is merged
 capabilities, and L2 judges the encoding offer actually sent, in every scenario's first initialize. K1 no longer
 judges a MethodNotFound for a request the server may have withdrawn: one whose method it had registered or
 unregistered dynamically, or one it could register dynamically when lspcheck missed output before the answer.
+v0.7.1: L5 is judged in a scenario of its own, `after-shutdown`; L4's and L5's scenarios go on answering the server for
+300 ms before `shutdown`; the workspace path is canonical on Windows too; and the sentinel stops the server's process
+group when lspcheck is stopped partway.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose

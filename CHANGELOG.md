@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.7.1 (2026-12-24)
+
+This bug-fix release stops the server's process group on Linux and macOS when lspcheck is stopped partway, and fixes
+verdicts that could be wrong, inconclusive or timing-dependent across the JSON-RPC, lifecycle, document and mutation
+checks (including short workspace paths on Windows). Some verdicts change from 0.7.0, each to what lspcheck actually
+saw: D2, L4, L5 and M3 can go from `fail` to `pass`, `error` or `N/E`; D1, D3, D5, D6, J4, L1, L3, L5 and M3 from
+`pass` to `fail` or `error`; D4, J4, L5 and M3 from `error` to `pass`, `fail` or `N/E`; J1, J2, J5 and J7 from `N/E` to
+`error`; and D1, D2, D3, D5, D6, L5 and L6 from `N/E` to `pass`, `fail` or `error`. The entries below say when.
+
 ### Fixed
 
 - On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now stops the server and
