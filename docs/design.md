@@ -851,14 +851,15 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
 Single crate, `src/` modules:
 - `transport`: incremental frame reader over raw bytes (records everything, bounded frame size, typed framing
   errors), frame writer able to split or coalesce on purpose.
-- `process`: spawn with a dedicated process group (Unix) or Job object (Windows). On Unix a small sentinel process
+- `process`: spawn with a dedicated process group on Unix. On Windows lspcheck puts itself in a job object that ends
+  every process in it once lspcheck is gone; the server and its descendants inherit it. On Unix a small sentinel process
   joins the group first so the PGID can't be recycled while we scan for descendants (the reuse bug virgil-lsp hit), and
   kills the group if lspcheck itself is stopped before it has cleaned up, by any signal. It then leaves a process
   behind, outside the group, that removes the scenario's temporary workspace once the group has been killed; lspcheck
   names that directory over the sentinel's stdin, never as an argument. A workspace is still left behind if lspcheck is
   stopped before the server's sentinel has started, such as while a profile's workspace files are being copied, or after
   its own clean-up has ended the sentinel but before it has removed the workspace. Kill escalation:
-  SIGTERM, grace, SIGKILL. Descendant scan: Linux `/proc`, macOS `proc_listpids`, Windows job process list.
+  SIGTERM, grace, SIGKILL. Descendant scan: Linux `/proc`, macOS `proc_listpids`; none on Windows yet.
 - `session`: tokio tasks for stdout (parsed there, so framing evidence is complete even if replies aren't consumed)
   and stderr (always drained); stdin writes bounded by a deadline. Generated request ids are random positive 31-bit
   integers, so a server can't prepare a reply before it sees the request (output already read when a request is sent

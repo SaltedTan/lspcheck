@@ -457,9 +457,10 @@ it can't confirm the link, since the parent's pid may have passed to another pro
 `error` rather than fail it; once its parent has exited it can't be seen, and the L9 result says so. On Windows L9
 reports `N/E` for now.
 
-If lspcheck itself is stopped partway, by Ctrl-C or even `SIGKILL`, the server's process group is killed on Linux and
-macOS and the scenario's temporary workspace is removed. A descendant that left the group isn't killed, a workspace
-recreated by `replay` stays, and on Windows the server may keep running and the temporary workspace stays.
+If lspcheck itself is stopped partway, by Ctrl-C, `SIGKILL` or forced termination, the server is stopped: on Linux and
+macOS its process group is killed and the scenario's temporary workspace is removed, and on Windows the server and its
+descendants are terminated. A descendant that left the process group on Linux or macOS isn't killed, a workspace
+recreated by `replay` stays, and on Windows the temporary workspace stays.
 
 ## Development
 

@@ -160,6 +160,7 @@ fn main() {
             }
         }
         process::enable_subreaper();
+        process::stop_children_with_lspcheck();
         let server_cmd = ServerCommand::new(&server);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
         match rt.block_on(replay::replay(
@@ -232,6 +233,7 @@ fn main() {
         std::process::exit(2);
     }
     process::enable_subreaper();
+    process::stop_children_with_lspcheck();
     let cfg = Config {
         server: ServerCommand::new(&argv),
         sentinel: std::env::current_exe().ok(),
