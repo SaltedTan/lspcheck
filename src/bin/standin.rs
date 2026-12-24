@@ -69,6 +69,7 @@ const FAULTS: &[(&str, &str)] = &[
         "answer a second initialize with an error whose code, 2147483648, is outside LSP's integers",
     ),
     ("exit-on-reinitialize", "exit on a second initialize"),
+    ("ignore-reinitialize", "never answer a second initialize"),
     ("post-shutdown-results", "answer requests after shutdown normally"),
     ("post-shutdown-error-no-message", "answer a request after shutdown with InvalidRequest and no message"),
     ("ignore-eof", "keep running when stdin ends"),
@@ -179,6 +180,14 @@ const FAULTS: &[(&str, &str)] = &[
     ("shutdown-method-not-found", "answer shutdown with MethodNotFound (-32601)"),
     ("exit-on-shutdown", "exit right after replying to shutdown"),
     ("crash-after-shutdown", "answer shutdown, then exit without replying to the next request"),
+    (
+        "slow-reader-at-startup",
+        "lawful: with the first probe's answer ask for the setting \"large\", then read nothing for a second",
+    ),
+    (
+        "startup-request-chain",
+        "after initialized, send eight requests, each once the last is answered, and exit if an answer comes after shutdown",
+    ),
     (
         "close-stdin-before-initialize-reply",
         "on initialize, close stdin, then send the result and exit, so initialized can't be sent",
@@ -689,6 +698,11 @@ const FAULTS: &[(&str, &str)] = &[
     ),
 ];
 
+/// One of startup-request-chain's requests.
+fn chained_request(id: i64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "workspace/configuration", "params": {"items": []}})
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -957,6 +971,15 @@ fn main() {
         // An answer to one of this server's own requests: nothing to do.
         if msg.get("method").is_none() && (msg.get("result").is_some() || msg.get("error").is_some()) {
             with_result_answered |= msg.get("id").is_some_and(|id| id == "with-result");
+            if fault("startup-request-chain") {
+                if shut_down {
+                    eprintln!("standin: an answer came after shutdown");
+                    std::process::exit(1);
+                }
+                if let Some(n) = msg.get("id").and_then(Value::as_i64).filter(|n| (901..908).contains(n)) {
+                    out.frame(&chained_request(n + 1));
+                }
+            }
             // Once the first progress request is answered, its id is free again.
             if fault("reuse-answered-request-id") && !reused_id && msg.get("id") == Some(&json!(1)) {
                 reused_id = true;
@@ -1458,6 +1481,9 @@ fn main() {
                     );
                 }
             }
+            if method == "initialized" && fault("startup-request-chain") {
+                out.frame(&chained_request(901));
+            }
             if method == "initialized" && fault("register-sync") {
                 // A dynamic registration lspcheck didn't ask for; it answers
                 // it with success.
@@ -1829,6 +1855,9 @@ fn main() {
         if method == "initialize" && initialized && !fault("reinitialize") {
             if fault("exit-on-reinitialize") {
                 std::process::exit(3);
+            }
+            if fault("ignore-reinitialize") {
+                continue;
             }
             let mut reply = err(&id, -32600, "already initialized");
             if fault("reinitialize-error-no-message") {
@@ -2611,6 +2640,13 @@ fn main() {
                 "error": {"code": "-32601", "message": "method not found"}
             })),
             m if m.starts_with("$/") && fault("ignore-dollar-request") => {}
+            "lspcheck/probe" if fault("slow-reader-at-startup") && !probed => {
+                probed = true;
+                let mut bytes = out.encode(&err(&id, -32601, "method not found"));
+                bytes.extend(out.encode(&json!({"jsonrpc": "2.0", "id": "large", "method": "workspace/configuration", "params": {"items": [{"section": "large"}]}})));
+                out.raw(&bytes);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
             "lspcheck/probe" if fault("inflated-on-first-probe") && !probed => {
                 probed = true;
                 out.raw(b"Content-Length: 2097152\r\n\r\n{\"jsonrpc\":\"2.0\",");

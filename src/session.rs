@@ -1252,6 +1252,23 @@ impl Session {
         }
     }
 
+    /// Receives everything and answers the server's requests for `limit`, or
+    /// until stdout closes. Only the wait for more ends then: an answer
+    /// already owed gets the usual write timeout, so one asked for at the
+    /// last moment isn't cut short partway through a frame.
+    pub async fn serve_for(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.stdout_closed && Instant::now() < deadline {
+            match timeout_at(deadline, self.rx.recv()).await {
+                Err(_) => return,
+                Ok(None) => self.stdout_closed = true,
+                Ok(Some((at, inbound))) => {
+                    self.handle(at, inbound, Instant::now() + self.opts.write_timeout).await;
+                }
+            }
+        }
+    }
+
     /// Whether the server process is still running.
     pub fn is_alive(&mut self) -> bool {
         if self.exit.is_some() {

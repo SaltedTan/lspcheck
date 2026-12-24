@@ -5,8 +5,10 @@
 
 #![cfg(all(unix, feature = "standin"))]
 
+use lspcheck::checks::{self, Config, Verdict};
 use lspcheck::message::{Id, Kind};
 use lspcheck::process::ServerCommand;
+use lspcheck::profile::Workspace;
 use lspcheck::session::{CallError, Options, Session, WaitError, WriteError};
 use serde_json::json;
 use std::ffi::OsString;
@@ -230,4 +232,39 @@ sys.stdout.buffer.flush()
         matches!(&finish.messages.last().unwrap().1.kind, Kind::Invalid(_)),
         "the queued malformed envelope must be classified for J5"
     );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn requests_the_server_makes_at_startup_are_answered_before_shutdown() {
+    // As texlab does, it asks one thing after another once initialized, and
+    // exits if an answer reaches it after shutdown. The wait before shutdown
+    // is far longer than the command line's, so a slow machine has time to
+    // finish the chain.
+    let cfg = Config {
+        server: standin(&["--fault", "startup-request-chain"]),
+        sentinel: None,
+        request_timeout: Duration::from_secs(10),
+        startup_timeout: Duration::from_secs(30),
+        exit_timeout: Duration::from_secs(5),
+        leftover_grace: Duration::from_millis(200),
+        startup_settle: Duration::from_secs(3),
+        large_document_mib: 1,
+        max_body: 1024 * 1024,
+        max_output: 1024 * 1024,
+        transcripts: None,
+        workspace: Workspace::default(),
+        initialization_options: None,
+        client_capabilities: None,
+        configuration: None,
+        allowed_descendants: Vec::new(),
+        skip: Vec::new(),
+        document: None,
+        mutation: None,
+    };
+    let runs = checks::run(&cfg, &["L4".into(), "L5".into()]).await.unwrap();
+    let results: Vec<_> = runs.iter().flat_map(|r| &r.results).collect();
+    for id in ["L4", "L5"] {
+        let verdicts: Vec<_> = results.iter().filter(|r| r.id == id).map(|r| r.verdict).collect();
+        assert_eq!(verdicts, [Verdict::Pass], "{id}: {results:#?}");
+    }
 }

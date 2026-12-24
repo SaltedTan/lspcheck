@@ -18,6 +18,17 @@
 - **L5** now allows a margin (300 ms, as L4 does) for a server that exits right after replying to `shutdown` to be
   seen gone before sending its post-shutdown request, so such a server leaves L5 `not-exercised` instead of falsely
   failing it. A server still running after the margin that exits without answering that request still fails L5.
+- **L5** is now judged in a server process of its own (scenario `after-shutdown`) rather than after L3's second
+  `initialize`. A server that exited or stopped answering at or after that second `initialize` got `error` for L5; it
+  now gets the verdict its behaviour after `shutdown` earns. A full run starts the server once more than before.
+- In the `lifecycle` (**L4**, **L6**) and `after-shutdown` (**L5**) scenarios, lspcheck now goes on answering the
+  server's requests for 300 ms before it sends `shutdown`. Before, a server still making startup requests after
+  `initialized` that exits when an answer arrives after `shutdown` (as texlab does) got verdicts that varied from run
+  to run: L4 could fail (leaving L6 `not-exercised`) and L5 could be `not-exercised`.
+- On Windows, the workspace's path and URIs now use the real path for drive paths, as on Linux and macOS, instead of a
+  short name such as `C:\Users\RUNNER~1` (other paths, such as network shares, fall back as before). A server that
+  reports documents by their real path had its `publishDiagnostics` and URI-carrying positions taken for other
+  documents', which could leave D1, D2, D3, D5 and M3's `publishDiagnostics` probe `not-exercised` or miss findings.
 - **J6** now counts and lists every delivered concurrent request that went unanswered when the server closes stdout,
   rather than stopping at the first missing id.
 - **J1**, **J2**, **J5** and **J7** now report `error` rather than `not-exercised` when a frame couldn't be read or

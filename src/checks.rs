@@ -542,6 +542,9 @@ pub struct Config {
     pub exit_timeout: Duration,
     /// How long descendants may take to exit after the server does.
     pub leftover_grace: Duration,
+    /// How long L4 and L5 go on answering the server's requests before they
+    /// send `shutdown`.
+    pub startup_settle: Duration,
     /// Size of R3's document, in MiB.
     pub large_document_mib: usize,
     pub max_body: usize,
@@ -883,7 +886,8 @@ pub const SCENARIOS: &[Scenario] = &[
     Scenario { name: "exit-without-shutdown", checks: &["L7"] },
     Scenario { name: "framing", checks: &["F4", "F3", "F5"] },
     Scenario { name: "content-type", checks: &["F6", "F7"] },
-    Scenario { name: "after-initialize", checks: &["L3", "L5"] },
+    Scenario { name: "after-initialize", checks: &["L3"] },
+    Scenario { name: "after-shutdown", checks: &["L5"] },
     Scenario { name: "cancellation", checks: &["C1", "C2", "C3"] },
     Scenario { name: "documents", checks: &DOCUMENTS },
     Scenario { name: "wrong-params", checks: &["R2"] },
@@ -1291,10 +1295,9 @@ async fn run_session(
     };
     let root = workspace.path().to_path_buf();
     // The URIs lspcheck builds should match the ones a server derives from
-    // the real path (on macOS, /var is /private/var). Windows' canonical
-    // form is a verbatim path that doesn't make a usable URI, so it is left.
-    #[cfg(unix)]
-    let root = root.canonicalize().unwrap_or(root);
+    // the real path (on macOS, /var is /private/var; on Windows, TEMP may
+    // hold a short name such as RUNNER~1).
+    let root = real_path(&root).unwrap_or(root);
     if let Err(e) = profile::populate(&root, &cfg.workspace) {
         return (unstarted(format!("could not copy the profile's files into the workspace: {e}")), None);
     }
@@ -1354,7 +1357,12 @@ async fn run_session(
         "exit-without-shutdown" => exit_without_shutdown(&mut ctx).await,
         "framing" => framing(&mut ctx).await,
         "content-type" => content_type(&mut ctx).await,
-        "after-initialize" => after_initialize(&mut ctx).await,
+        "after-initialize" => {
+            if after_initialize(&mut ctx).await {
+                leave(&mut ctx).await;
+            }
+        }
+        "after-shutdown" => after_shutdown(&mut ctx).await,
         "cancellation" => cancellation(&mut ctx).await,
         "documents" => documents(&mut ctx).await,
         "wrong-params" => {
@@ -1838,6 +1846,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
         ctx.pass("J4");
     }
 
+    finish_startup(ctx).await;
     let since = ctx.s.elapsed();
     // L4's pass, once the server is seen running just before exit is sent.
     let pass = match ctx.s.call("shutdown", None, t).await {
@@ -1879,6 +1888,14 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
         return ctx.report("L6", Verdict::Error, format!("could not send exit: {e}"));
     }
     judge_exit(ctx, "L6", 0).await;
+}
+
+/// Answers what the server asks for after `initialized`, for a moment, before
+/// a `shutdown` whose aftermath is judged. A server may ask one thing after
+/// another, and one that exits when an answer reaches it after `shutdown`
+/// would otherwise get a verdict that depends on lspcheck's timing.
+async fn finish_startup(ctx: &mut Ctx<'_>) {
+    ctx.s.serve_for(ctx.cfg.startup_settle).await;
 }
 
 /// Why a reply to `shutdown` breaks L4, if it does. LSP's result is null,
@@ -2483,23 +2500,21 @@ async fn pre_initialize(ctx: &mut Ctx<'_>) {
     }
 }
 
-/// A second initialize, then a request after shutdown.
-async fn after_initialize(ctx: &mut Ctx<'_>) {
+/// A second initialize. Returns whether the server can still be asked to shut
+/// down: not once it stopped answering.
+async fn after_initialize(ctx: &mut Ctx<'_>) -> bool {
     if let Err(InitFailure::Violation(why) | InitFailure::Absent(why) | InitFailure::Blocked(why)) =
         ctx.initialize().await
     {
-        for id in ["L3", "L5"] {
-            ctx.report(id, Verdict::Error, format!("initialize didn't succeed: {why}"));
-        }
-        return;
+        ctx.report("L3", Verdict::Error, format!("initialize didn't succeed: {why}"));
+        return false;
     }
     let t = ctx.cfg.request_timeout;
     // Whether the server answers a plain request, so that whether it still
     // does after the second initialize means something.
     let answers = ctx.s.call(PROBE, Some(json!({})), t).await.is_ok();
 
-    // L3. Why the server can no longer be relied on, if it can't.
-    let mut stopped: Option<&str> = None;
+    let mut serving = true;
     let since = ctx.s.elapsed();
     let params = ctx.with_profile(initialize_params(&ctx.root));
     match ctx.s.call("initialize", Some(params), t).await {
@@ -2519,7 +2534,7 @@ async fn after_initialize(ctx: &mut Ctx<'_>) {
                             match ctx.s.call(PROBE, Some(json!({})), t).await {
                                 Ok(_) => ctx.pass("L3"),
                                 Err(e) => {
-                                    stopped = Some("the server stopped answering after the second initialize (see L3)");
+                                    serving = false;
                                     let why = format!(
                                         "after the error for the second initialize, a plain request went unanswered ({})",
                                         describe_call_error(&e, t)
@@ -2538,7 +2553,7 @@ async fn after_initialize(ctx: &mut Ctx<'_>) {
             }
         }
         Err(e) => {
-            stopped = Some("the second initialize went unanswered (see L3)");
+            serving = false;
             ctx.fail_call(
                 "L3",
                 since,
@@ -2548,10 +2563,22 @@ async fn after_initialize(ctx: &mut Ctx<'_>) {
         }
     }
 
-    // L5.
-    if let Some(why) = stopped {
-        return ctx.report("L5", Verdict::Error, format!("not judged: {why}"));
+    serving
+}
+
+/// A request after shutdown, in a process of its own: the second initialize
+/// L3 sends breaks the protocol, so how a server takes it must not decide L5.
+async fn after_shutdown(ctx: &mut Ctx<'_>) {
+    if let Err(InitFailure::Violation(why) | InitFailure::Absent(why) | InitFailure::Blocked(why)) =
+        ctx.initialize().await
+    {
+        return ctx.report("L5", Verdict::Error, format!("initialize didn't succeed: {why}"));
     }
+    let t = ctx.cfg.request_timeout;
+    // Lets the server finish with `initialized` before `shutdown`. Its answer
+    // decides nothing.
+    let _ = ctx.s.call(PROBE, Some(json!({})), t).await;
+    finish_startup(ctx).await;
     if let Err(e) = ctx.s.call("shutdown", None, t).await {
         return ctx.report("L5", Verdict::Error, format!("shutdown: {}", describe_call_error(&e, t)));
     }
@@ -7736,6 +7763,7 @@ const J3_SCENARIOS: &[&str] = &[
     "json-rpc",
     "odd-ids",
     "after-initialize",
+    "after-shutdown",
     "cancellation",
     "documents",
     "wrong-params",
@@ -8338,6 +8366,24 @@ fn seconds(d: Duration) -> String {
     if d.subsec_nanos() == 0 { d.as_secs().to_string() } else { d.as_secs_f64().to_string() }
 }
 
+/// The canonical form of `path`, in a form that makes a usable URI. `None`
+/// if there is none.
+fn real_path(path: &Path) -> Option<PathBuf> {
+    let real = path.canonicalize().ok()?;
+    #[cfg(windows)]
+    let real = PathBuf::from(without_verbatim_prefix(real.to_str()?)?);
+    Some(real)
+}
+
+/// The ordinary form of a verbatim drive path, the form Windows
+/// canonicalizes to: `C:\x` for `\\?\C:\x`. `None` for any other path, such
+/// as a network share's.
+#[cfg(any(windows, test))]
+fn without_verbatim_prefix(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix(r"\\?\")?;
+    matches!(rest.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()).then_some(rest)
+}
+
 /// A `file:` URI for an absolute path, percent-encoding all but unreserved bytes.
 pub fn file_uri(path: &Path) -> String {
     let text = path.to_string_lossy().replace('\\', "/");
@@ -8653,6 +8699,7 @@ mod tests {
             startup_timeout: Duration::from_secs(5),
             exit_timeout: Duration::from_secs(5),
             leftover_grace: Duration::from_millis(200),
+            startup_settle: Duration::from_millis(300),
             large_document_mib: 1,
             max_body: 1024,
             max_output: 1024,
@@ -10298,6 +10345,14 @@ while header := sys.stdin.buffer.readline():
     fn file_uris_encode_reserved_bytes() {
         assert_eq!(file_uri(Path::new("/tmp/a b/é")), "file:///tmp/a%20b/%C3%A9");
         assert_eq!(file_uri(Path::new("C:\\x y")), "file:///C:/x%20y");
+    }
+
+    #[test]
+    fn only_verbatim_drive_paths_lose_their_prefix() {
+        assert_eq!(without_verbatim_prefix(r"\\?\C:\Users\me"), Some(r"C:\Users\me"));
+        for other in [r"\\?\UNC\host\share", r"\\?\Volume{1}\x", r"\\?\C:", r"C:\Users\me", "/tmp/x"] {
+            assert_eq!(without_verbatim_prefix(other), None, "{other}");
+        }
     }
 
     #[test]

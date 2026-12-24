@@ -239,6 +239,7 @@ fn main() {
         startup_timeout: profile::timeout(cli.startup_timeout, p.startup_timeout, 30),
         exit_timeout: profile::timeout(cli.exit_timeout, p.exit_timeout, 5),
         leftover_grace: Duration::from_secs(1),
+        startup_settle: Duration::from_millis(300),
         large_document_mib: cli.large_document_mib.get(),
         max_body: cli.max_frame_mib.saturating_mul(1024 * 1024),
         max_output: cli.max_output_mib.saturating_mul(1024 * 1024),
