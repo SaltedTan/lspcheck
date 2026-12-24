@@ -13,7 +13,37 @@ use std::ffi::OsString;
 use std::time::Duration;
 use tokio::time::Instant;
 
+const LSPCHECK: &str = env!("CARGO_BIN_EXE_lspcheck");
 const STANDIN: &str = env!("CARGO_BIN_EXE_lspcheck-standin");
+
+#[test]
+fn killing_lspcheck_stops_a_server_that_ignores_the_end_of_its_input() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("alive");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    // The server holds the fifo open for as long as it runs, so the fifo
+    // ends exactly when the server is gone.
+    let server = r#"exec 9>"$1"; echo started >&9; exec "$2" --fault ignore-eof"#;
+    let mut lspcheck = std::process::Command::new(LSPCHECK)
+        .args(["--only", "L8", "--exit-timeout", "60", "--", "sh", "-c", server, "sh"])
+        .args([fifo.as_os_str(), STANDIN.as_ref()])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = std::io::BufReader::new(std::fs::File::open(fifo).unwrap()).lines();
+        while tx.send(lines.next().map(Result::unwrap)).is_ok() {}
+    });
+    let started = rx.recv_timeout(Duration::from_secs(30));
+    // SIGKILL, so nothing lspcheck itself could do on the way out counts.
+    lspcheck.kill().unwrap();
+    lspcheck.wait().unwrap();
+    assert_eq!(started, Ok(Some("started".to_string())));
+    // Left alone, the stand-in would go on for 60 s.
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(None), "the server outlived lspcheck");
+}
 
 #[tokio::test(flavor = "current_thread")]
 async fn finishing_a_session_leaves_unrelated_children_alone() {
