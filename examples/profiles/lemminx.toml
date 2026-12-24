@@ -26,5 +26,10 @@ block_comments = [["<!--", "-->"], ["<![CDATA[", "]]>"], ["<?", "?>"]]
 strings = [{ open = '"', close = '"' }, { open = "'", close = "'" }]
 identifier_chars = "_-.:"
 brackets = ["<>"]
-# lemminx 0.11 never answers an initialize whose client capabilities include textDocument.moniker, which K1 and the
-# mutation scenario send, so with it M1 to M3 are ERROR (see docs/mutation-stock-servers.md).
+# No [mutation.recovery] expect: recovery has only been measured over 10 cases, so one not seen stays ERROR rather than
+# FAIL.
+
+[client]
+# lemminx 0.11 never answers an initialize whose client capabilities include textDocument.moniker (which lspcheck
+# sends in the capabilities and mutation scenarios). Removing it lets those scenarios initialize.
+remove_capabilities = ["textDocument.moniker"]

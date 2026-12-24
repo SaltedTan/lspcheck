@@ -268,6 +268,7 @@ async fn requests_the_server_makes_at_startup_are_answered_before_shutdown() {
         workspace: Workspace::default(),
         initialization_options: None,
         client_capabilities: None,
+        remove_capabilities: Vec::new(),
         configuration: None,
         allowed_descendants: Vec::new(),
         skip: Vec::new(),

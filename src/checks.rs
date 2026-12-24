@@ -558,6 +558,9 @@ pub struct Config {
     /// The profile's client capabilities, merged over those of every
     /// `initialize` (see [`merge_patch`]).
     pub client_capabilities: Option<Value>,
+    /// Dot-separated client capability paths the profile removes from every
+    /// `initialize` before merging [`Config::client_capabilities`].
+    pub remove_capabilities: Vec<String>,
     /// The settings `workspace/configuration` is answered from, also sent in
     /// a `workspace/didChangeConfiguration` after `initialized`.
     pub configuration: Option<Value>,
@@ -1555,12 +1558,14 @@ impl Ctx<'_> {
         if let Some(options) = &self.cfg.initialization_options {
             params["initializationOptions"] = options.clone();
         }
-        if let Some(caps) = &self.cfg.client_capabilities {
-            merge_patch(&mut params["capabilities"], caps);
-        }
+        profile_capabilities(
+            &mut params["capabilities"],
+            &self.cfg.remove_capabilities,
+            self.cfg.client_capabilities.as_ref(),
+        );
         // A client without workspace folders sends none; `rootUri` still
         // names the workspace.
-        if params.pointer("/capabilities/workspace/workspaceFolders") == Some(&Value::Bool(false))
+        if !matches!(params.pointer("/capabilities/workspace/workspaceFolders"), Some(&Value::Bool(true)))
             && let Some(params) = params.as_object_mut()
         {
             params.remove("workspaceFolders");
@@ -8303,6 +8308,32 @@ pub fn initialize_params(root: &Path) -> Value {
     })
 }
 
+/// Applies a profile's capability changes to one set of lspcheck's client
+/// capabilities: removes each dot-separated `path`, leaving the object that
+/// held it, then merges `patch` over what remains.
+pub fn profile_capabilities(caps: &mut Value, remove: &[String], patch: Option<&Value>) {
+    fn remove_path(at: &mut Value, path: &str) {
+        match path.split_once('.') {
+            Some((head, rest)) => {
+                if let Some(next) = at.get_mut(head) {
+                    remove_path(next, rest);
+                }
+            }
+            None => {
+                if let Some(entries) = at.as_object_mut() {
+                    entries.remove(path);
+                }
+            }
+        }
+    }
+    for path in remove {
+        remove_path(caps, path);
+    }
+    if let Some(patch) = patch {
+        merge_patch(caps, patch);
+    }
+}
+
 /// Merges `patch` into `target` as an RFC 7386 JSON Merge Patch: objects
 /// merge key by key, and anything else in `patch` replaces what `target` has.
 /// A profile's patch comes from TOML, which has no null, so nothing is deleted.
@@ -8500,6 +8531,51 @@ mod tests {
             caps["window"],
             json!({"workDoneProgress": false, "showMessage": {}, "showDocument": {"support": false}})
         );
+    }
+
+    #[test]
+    fn profile_capabilities_remove_only_named_keys() {
+        let mut caps = json!({
+            "workspace": {"workspaceFolders": true, "configuration": true},
+            "textDocument": {"hover": {"contentFormat": ["markdown"]}, "completion": {}},
+        });
+        profile_capabilities(&mut caps, &["textDocument.hover.contentFormat".into()], None);
+        assert_eq!(caps["textDocument"]["hover"], json!({}));
+        assert_eq!(caps["textDocument"]["completion"], json!({}));
+        assert_eq!(caps["workspace"], json!({"workspaceFolders": true, "configuration": true}));
+        // A path absent from this set changes nothing.
+        let before = caps.clone();
+        profile_capabilities(&mut caps, &["textDocument.moniker".into()], None);
+        assert_eq!(caps, before);
+    }
+
+    #[test]
+    fn profile_capabilities_remove_then_merge_the_profiles_value() {
+        let mut caps = json!({
+            "textDocument": {"moniker": {}, "hover": {"contentFormat": ["markdown"]}},
+        });
+        profile_capabilities(
+            &mut caps,
+            &["textDocument.hover".into()],
+            Some(&json!({"textDocument": {"hover": {"dynamicRegistration": true}}})),
+        );
+        // Merging alone would have kept contentFormat.
+        assert_eq!(caps["textDocument"]["hover"], json!({"dynamicRegistration": true}));
+        assert_eq!(caps["textDocument"]["moniker"], json!({}));
+    }
+
+    #[test]
+    fn profile_capabilities_removing_the_offer_leaves_only_utf16_lawful() {
+        let (_, mut caps) = client_capability_sets().into_iter().next().unwrap();
+        profile_capabilities(&mut caps, &["general.positionEncodings".into()], None);
+        let params = json!({"capabilities": caps});
+        assert!(offered_encodings(&params).is_empty());
+        let utf8 = initialize_reply(json!({"positionEncoding": "utf-8"}));
+        let (verdict, detail) = judge_l2(&utf8, &offered_encodings(&params));
+        assert_eq!(verdict, Verdict::Fail);
+        assert_eq!(detail, r#"positionEncoding "utf-8" is not one of the offered []"#);
+        let utf16 = initialize_reply(json!({"positionEncoding": "utf-16"}));
+        assert_eq!(judge_l2(&utf16, &offered_encodings(&params)).0, Verdict::Pass);
     }
 
     #[test]
@@ -8709,6 +8785,7 @@ mod tests {
             workspace: profile::Workspace::default(),
             initialization_options: None,
             client_capabilities: None,
+            remove_capabilities: Vec::new(),
             configuration: None,
             allowed_descendants: Vec::new(),
             skip: Vec::new(),

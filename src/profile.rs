@@ -47,6 +47,9 @@ pub struct Profile {
     pub configuration: Option<Value>,
     /// `[client.capabilities]`, as a JSON object.
     pub client_capabilities: Option<Value>,
+    /// `[client].remove_capabilities`: dot-separated paths removed from every
+    /// initialize's client capabilities before the profile's are merged.
+    pub remove_capabilities: Vec<String>,
     /// What lspcheck warns of on stderr before it runs.
     pub warnings: Vec<String>,
     /// `[allow].descendants`: process names L9 accepts after exit.
@@ -138,6 +141,7 @@ struct RawClient {
     initialization_options: Option<toml::Value>,
     configuration: Option<toml::Table>,
     capabilities: Option<toml::Value>,
+    remove_capabilities: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -821,16 +825,18 @@ pub fn parse(text: &str, dir: &Path) -> Result<Profile, String> {
     if let Some(settings) = raw.client.configuration {
         profile.configuration = Some(to_json(&toml::Value::Table(settings), "client.configuration")?);
     }
-    if let Some(caps) = raw.client.capabilities {
-        let caps = client_capabilities(&caps)?;
+    let remove_capabilities = raw.client.remove_capabilities.unwrap_or_default();
+    let caps = client_capabilities(raw.client.capabilities.as_ref(), &remove_capabilities)?;
+    if let Some(caps) = &caps {
         let model = crate::metamodel::client_capabilities();
         profile.warnings.extend(
-            crate::metamodel::unknown_keys(model, &caps, CAPABILITIES)
+            crate::metamodel::unknown_keys(model, caps, CAPABILITIES)
                 .into_iter()
                 .map(|key| format!("{key} isn't an LSP 3.17 client capability (sent anyway)")),
         );
-        profile.client_capabilities = Some(caps);
     }
+    profile.client_capabilities = caps;
+    profile.remove_capabilities = remove_capabilities;
     profile.allowed_descendants = raw.allow.descendants.unwrap_or_default();
     for skip in raw.allow.skip.unwrap_or_default() {
         let Some(check) = checks::CATALOGUE.iter().find(|c| c.id == skip.id) else {
@@ -855,43 +861,88 @@ pub fn parse(text: &str, dir: &Path) -> Result<Profile, String> {
 
 /// Where the paths in `[client.capabilities]`'s errors and warnings start.
 const CAPABILITIES: &str = "client.capabilities";
+/// Where paths in `[client].remove_capabilities`'s errors start.
+const REMOVE: &str = "client.remove_capabilities";
 
 /// The position encodings lspcheck can count positions in.
 const ENCODINGS: [&str; 3] = ["utf-8", "utf-16", "utf-32"];
 
-/// Validates `[client.capabilities]` and returns it as JSON. It must be a
-/// table, hold no value lspcheck couldn't judge under, and, merged over each
-/// set of capabilities lspcheck sends, leave it of the meta-model's
-/// `ClientCapabilities` type.
-fn client_capabilities(raw: &toml::Value) -> Result<Value, String> {
-    if !raw.is_table() {
-        return Err(format!(
-            "{CAPABILITIES} must be a table, such as\n  [client.capabilities]\n  \
-             textDocument.completion.completionItem.snippetSupport = true\nlspcheck's own capabilities are \
-             used where it is silent"
-        ));
+/// Whether `path` names a key in `set`, following objects part by part.
+fn capability_present(set: &Value, path: &str) -> bool {
+    let mut at = set;
+    for part in path.split('.') {
+        let Some(next) = at.as_object().and_then(|object| object.get(part)) else {
+            return false;
+        };
+        at = next;
     }
-    let caps = to_json(raw, CAPABILITIES)?;
-    if caps.pointer("/textDocument/synchronization/dynamicRegistration") == Some(&Value::Bool(true)) {
-        return Err(format!(
-            "{CAPABILITIES}.textDocument.synchronization.dynamicRegistration can't be true: lspcheck doesn't \
-             follow sync registrations yet; D1, D3 and the mutation checks would judge text the server never had"
-        ));
-    }
-    if let Some(Value::Array(offer)) = caps.pointer("/general/positionEncodings") {
-        for (i, name) in offer.iter().enumerate() {
-            if let Some(name) = name.as_str().filter(|name| !ENCODINGS.contains(name)) {
-                return Err(format!(
-                    "{CAPABILITIES}.general.positionEncodings[{i}]: lspcheck can't count positions in {name:?}; \
-                     offer some of {ENCODINGS:?}"
-                ));
-            }
+    true
+}
+
+/// Validates `[client].remove_capabilities`: every entry is a dot-separated
+/// path that names a capability lspcheck sends in at least one set.
+fn validate_remove_capabilities(caps: &[(Vec<&str>, Value)], remove: &[String]) -> Result<(), String> {
+    for path in remove {
+        if path.is_empty() {
+            return Err(format!("{REMOVE}: \"\" is empty; name a dot-separated capability path"));
+        }
+        if path.split('.').any(str::is_empty) {
+            return Err(format!("{REMOVE}: {path:?} has an empty part; name a dot-separated capability path"));
+        }
+        let present = caps.iter().any(|(_, set)| capability_present(set, path));
+        if !present {
+            return Err(format!("{REMOVE}: {path:?}: lspcheck sends no such client capability"));
         }
     }
+    Ok(())
+}
+
+/// Validates `[client.capabilities]` and returns it as JSON, if given, and
+/// `[client].remove_capabilities`. The table must be a table, hold no value
+/// lspcheck couldn't judge under, and, with the removals applied and the
+/// table merged over each set of capabilities lspcheck sends, leave it of the
+/// meta-model's `ClientCapabilities` type.
+fn client_capabilities(raw: Option<&toml::Value>, remove: &[String]) -> Result<Option<Value>, String> {
+    if raw.is_none() && remove.is_empty() {
+        return Ok(None);
+    }
+    let sets = checks::client_capability_sets();
+    validate_remove_capabilities(&sets, remove)?;
+    let caps = match raw {
+        None => None,
+        Some(raw) => {
+            if !raw.is_table() {
+                return Err(format!(
+                    "{CAPABILITIES} must be a table, such as\n  [client.capabilities]\n  \
+                     textDocument.completion.completionItem.snippetSupport = true\nlspcheck's own capabilities \
+                     are used where it is silent"
+                ));
+            }
+            let caps = to_json(raw, CAPABILITIES)?;
+            if caps.pointer("/textDocument/synchronization/dynamicRegistration") == Some(&Value::Bool(true)) {
+                return Err(format!(
+                    "{CAPABILITIES}.textDocument.synchronization.dynamicRegistration can't be true: lspcheck \
+                     doesn't follow sync registrations yet; D1, D3 and the mutation checks would judge text the \
+                     server never had"
+                ));
+            }
+            if let Some(Value::Array(offer)) = caps.pointer("/general/positionEncodings") {
+                for (i, name) in offer.iter().enumerate() {
+                    if let Some(name) = name.as_str().filter(|name| !ENCODINGS.contains(name)) {
+                        return Err(format!(
+                            "{CAPABILITIES}.general.positionEncodings[{i}]: lspcheck can't count positions in \
+                             {name:?}; offer some of {ENCODINGS:?}"
+                        ));
+                    }
+                }
+            }
+            Some(caps)
+        }
+    };
     // Each problem, with the scenarios whose initialize would have it.
     let mut problems: Vec<(String, Vec<&str>)> = Vec::new();
-    for (scenarios, mut merged) in checks::client_capability_sets() {
-        checks::merge_patch(&mut merged, &caps);
+    for (scenarios, mut merged) in sets {
+        checks::profile_capabilities(&mut merged, remove, caps.as_ref());
         let found = crate::metamodel::on_validation_stack(|| {
             crate::metamodel::validate(crate::metamodel::client_capabilities(), &merged, CAPABILITIES)
                 .map(|found| found.first.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -1740,6 +1791,63 @@ mod tests {
         assert!(e.starts_with("client.capabilities.textDocument.semanticTokens.requests is missing; "), "{e}");
         assert!(e.contains(" (in the initialize of the lifecycle, json-rpc,"), "{e}");
         assert!(e.ends_with(", end-of-input, documents scenarios)"), "{e}");
+    }
+
+    #[test]
+    fn remove_capabilities_are_read_and_validated() {
+        let p = parse_here("[client]\nremove_capabilities = [\"textDocument.moniker\"]\n").unwrap();
+        assert_eq!(p.remove_capabilities, ["textDocument.moniker"]);
+        assert!(p.client_capabilities.is_none());
+        for (option, want) in [
+            ("[\"\"]", "empty"),
+            ("[\"a..b\"]", "empty part"),
+            ("[\".a\"]", "empty part"),
+            ("[\"textDocument.hover.typo\"]", "lspcheck sends no such client capability"),
+            ("[\"general.positionEncoding\"]", "lspcheck sends no such client capability"),
+        ] {
+            let e = parse_here(&format!("[client]\nremove_capabilities = {option}\n")).unwrap_err();
+            assert!(e.contains("client.remove_capabilities"), "{option}: {e}");
+            assert!(e.contains(want), "{option}: {e}");
+            assert!(e.contains(option.trim_start_matches('[').trim_end_matches(']')), "{option}: {e}");
+        }
+    }
+
+    #[test]
+    fn remove_capabilities_validation_covers_only_removals() {
+        // The required field is present in the capabilities and mutation sets.
+        let e = parse_here("[client]\nremove_capabilities = [\"textDocument.semanticTokens.requests\"]\n").unwrap_err();
+        assert!(e.starts_with("client.capabilities.textDocument.semanticTokens.requests is missing"), "{e}");
+        assert!(e.ends_with(" (in the initialize of the capabilities, mutation scenarios)"), "{e}");
+        // Removing the whole object may if the meta-model allows it to be absent.
+        parse_here("[client]\nremove_capabilities = [\"textDocument.semanticTokens\"]\n").unwrap();
+        // Refusals for [client.capabilities] still apply alongside removals.
+        let e = parse_here(
+            "[client]\nremove_capabilities = [\"textDocument.moniker\"]\n\
+             [client.capabilities]\nwindow.workDoneProgress = 1\n",
+        )
+        .unwrap_err();
+        assert!(e.starts_with("client.capabilities.window.workDoneProgress is 1; required: boolean"), "{e}");
+    }
+
+    #[test]
+    fn remove_capabilities_let_the_capabilities_table_set_the_path_again() {
+        let p = parse_here(
+            "[client]\nremove_capabilities = [\"textDocument.hover\"]\n\
+             [client.capabilities]\ntextDocument.hover = { dynamicRegistration = true }\n",
+        )
+        .unwrap();
+        let patch = p.client_capabilities.unwrap();
+        let caps_for = |scenario: &str| {
+            let (_, mut caps) =
+                checks::client_capability_sets().into_iter().find(|(names, _)| names.contains(&scenario)).unwrap();
+            checks::profile_capabilities(&mut caps, &p.remove_capabilities, Some(&patch));
+            caps
+        };
+        for scenario in ["capabilities", "lifecycle"] {
+            let caps = caps_for(scenario);
+            // lspcheck's own contentFormat is gone, so the removal came first.
+            assert_eq!(caps["textDocument"]["hover"], serde_json::json!({"dynamicRegistration": true}), "{scenario}");
+        }
     }
 
     #[test]
