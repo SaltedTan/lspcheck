@@ -122,9 +122,7 @@ enum Cmd {
 
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|a| a == SENTINEL_ARG) {
-        // Hold the process group open until lspcheck closes our stdin.
-        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
-        return;
+        return process::run_sentinel();
     }
     let cli = Cli::parse();
     if let Some(Cmd::List) = cli.command {

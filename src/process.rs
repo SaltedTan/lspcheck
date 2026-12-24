@@ -8,7 +8,9 @@
 //! (lspcheck itself, run with [`SENTINEL_ARG`]). The sentinel stays alive until
 //! the session ends, so the group id can't be recycled for an unrelated group
 //! while lspcheck is still looking for the server's descendants or signalling
-//! them.
+//! them. If lspcheck itself is stopped before then (by Ctrl-C, a cancelled CI
+//! job or SIGKILL), the sentinel kills the group, so the server isn't left
+//! running.
 //!
 //! A descendant that leaves the group with `setsid` is found through its
 //! parent while the parent lives. On Linux lspcheck confirms the parent link
@@ -28,8 +30,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// The argument that makes the lspcheck binary act as a sentinel: it reads
-/// stdin until end of file, then exits.
+/// The argument that makes the lspcheck binary act as a sentinel (see
+/// [`run_sentinel`]).
 pub const SENTINEL_ARG: &str = "__lspcheck-sentinel";
 
 /// How to run the server.
@@ -184,10 +186,11 @@ pub use unix::*;
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use nix::sys::signal::{Signal, kill, killpg};
+    use nix::sys::signal::{SigHandler, Signal, kill, killpg, signal};
     use nix::unistd::Pid;
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
+    use tokio::io::AsyncReadExt;
 
     /// The process group the server runs in.
     #[derive(Debug)]
@@ -199,21 +202,53 @@ mod unix {
         sentinel: Option<Child>,
     }
 
+    /// What lspcheck writes to the sentinel once it has stopped the group.
+    const SESSION_ENDED: &[u8] = b"ended";
+
+    /// How long lspcheck waits for the sentinel to be ready.
+    const SENTINEL_READY_WITHIN: Duration = Duration::from_secs(10);
+
+    /// The sentinel: holds its process group open until stdin ends, which it
+    /// does when lspcheck closes it or is gone. Without [`SESSION_ENDED`]
+    /// first, lspcheck didn't stop the group, so the sentinel kills it, and
+    /// itself with it. Only a group it leads: run by hand from a script, it
+    /// would be in someone else's.
+    pub fn run_sentinel() {
+        // lspcheck's cleanup and the server itself may signal the whole group,
+        // and the sentinel has to outlive that to kill what does too.
+        for s in [Signal::SIGTERM, Signal::SIGINT, Signal::SIGHUP, Signal::SIGQUIT] {
+            // SAFETY: ignoring a signal installs no handler.
+            let _ = unsafe { signal(s, SigHandler::SigIgn) };
+        }
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), b"ready\n");
+        let mut said = Vec::new();
+        let ended = std::io::Read::read_to_end(&mut std::io::stdin(), &mut said);
+        if ended.is_ok() && said != SESSION_ENDED && nix::unistd::getpgrp() == Pid::this() {
+            let _ = killpg(Pid::this(), Signal::SIGKILL);
+        }
+    }
+
     impl Group {
         /// Starts a sentinel from `exe` and returns its group, or `None` to let
-        /// the server lead its own group (when no sentinel is available).
-        pub fn start(exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
+        /// the server lead its own group (when no sentinel is available). The
+        /// sentinel is ready by then, so a signal the server sends its group
+        /// can't end it; one that isn't ready in time still holds the group.
+        pub async fn start(exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
             use std::os::unix::process::CommandExt;
             let Some(exe) = exe else { return Ok(None) };
-            let child = Command::new(exe)
+            let mut child = Command::new(exe)
                 .arg(SENTINEL_ARG)
                 .stdin(Stdio::piped())
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .process_group(0)
                 .spawn()?;
             let pid = child.id() as i32;
-            Ok(Some(Group { pgid: pid, own: vec![pid], sentinel: Some(child) }))
+            let stdout = child.stdout.take().expect("piped stdout");
+            let group = Group { pgid: pid, own: vec![pid], sentinel: Some(child) };
+            let mut stdout = tokio::process::ChildStdout::from_std(stdout)?;
+            let _ = tokio::time::timeout(SENTINEL_READY_WITHIN, stdout.read_u8()).await;
+            Ok(Some(group))
         }
 
         /// A group the server leads itself.
@@ -251,10 +286,14 @@ mod unix {
             let _ = killpg(Pid::from_raw(self.pgid), sig);
         }
 
-        /// Ends the sentinel, waiting at most a second before killing it.
+        /// Ends the sentinel once the group has been stopped, waiting at most
+        /// a second before killing it.
         pub fn close(&mut self) {
             if let Some(mut child) = self.sentinel.take() {
-                drop(child.stdin.take());
+                if let Some(mut stdin) = child.stdin.take() {
+                    // A few bytes to an empty pipe: this can't block.
+                    let _ = std::io::Write::write_all(&mut stdin, SESSION_ENDED);
+                }
                 if !reap_within(&mut child, Duration::from_secs(1)) {
                     let _ = child.kill();
                     reap_within(&mut child, Duration::from_secs(1));
@@ -264,9 +303,12 @@ mod unix {
     }
 
     impl Drop for Group {
+        /// A session dropped before its cleanup: stops the group, and the
+        /// sentinel with it. Until it is reaped, the sentinel keeps the group
+        /// id from being reused, even if it has already exited.
         fn drop(&mut self) {
             if let Some(mut child) = self.sentinel.take() {
-                let _ = child.kill();
+                self.signal(Signal::SIGKILL);
                 reap_within(&mut child, Duration::from_secs(1));
             }
         }
@@ -772,7 +814,7 @@ mod other {
     }
 
     impl Group {
-        pub fn start(_exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
+        pub async fn start(_exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
             Ok(None)
         }
         pub fn led_by(pid: i32) -> Group {
@@ -788,4 +830,7 @@ mod other {
         Ok(())
     }
     pub fn reap_adopted() {}
+
+    /// No sentinel is started here (see [`Group::start`]).
+    pub fn run_sentinel() {}
 }

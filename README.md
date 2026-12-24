@@ -457,6 +457,9 @@ it can't confirm the link, since the parent's pid may have passed to another pro
 `error` rather than fail it; once its parent has exited it can't be seen, and the L9 result says so. On Windows L9
 reports `N/E` for now.
 
+If lspcheck itself is stopped partway, by Ctrl-C or even `SIGKILL`, the server's process group is killed on Linux and
+macOS. A descendant that left the group isn't, and on Windows the server may keep running.
+
 ## Development
 
 ```sh
