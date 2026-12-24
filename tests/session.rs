@@ -16,6 +16,25 @@ use tokio::time::Instant;
 const LSPCHECK: &str = env!("CARGO_BIN_EXE_lspcheck");
 const STANDIN: &str = env!("CARGO_BIN_EXE_lspcheck-standin");
 
+fn make_fifo(dir: &std::path::Path) -> std::path::PathBuf {
+    let fifo = dir.join("alive");
+    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    fifo
+}
+
+/// The lines written to `fifo`, then `None` once nothing holds it open.
+fn fifo_lines(fifo: std::path::PathBuf) -> std::sync::mpsc::Receiver<Option<String>> {
+    use std::io::BufRead;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(std::fs::File::open(fifo).unwrap()).lines() {
+            let _ = tx.send(Some(line.unwrap()));
+        }
+        let _ = tx.send(None);
+    });
+    rx
+}
+
 /// Runs lspcheck on a server given as a shell script, kills lspcheck once the
 /// server says it has started, and checks that the server is stopped too.
 ///
@@ -24,21 +43,15 @@ const STANDIN: &str = env!("CARGO_BIN_EXE_lspcheck-standin");
 /// stdout alone, so that losing lspcheck can't end it.
 #[track_caller]
 fn assert_killing_lspcheck_stops(server: &str) {
-    use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
-    let fifo = dir.path().join("alive");
-    assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let fifo = make_fifo(dir.path());
     let mut lspcheck = std::process::Command::new(LSPCHECK)
         .args(["--only", "L8", "--exit-timeout", "60", "--", "sh", "-c", server, "sh"])
         .arg(&fifo)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut lines = std::io::BufReader::new(std::fs::File::open(fifo).unwrap()).lines();
-        while tx.send(lines.next().map(Result::unwrap)).is_ok() {}
-    });
+    let rx = fifo_lines(fifo);
     let started = rx.recv_timeout(Duration::from_secs(30));
     // SIGKILL, so nothing lspcheck itself could do on the way out counts.
     lspcheck.kill().unwrap();
@@ -59,6 +72,23 @@ fn killing_lspcheck_stops_a_server_whose_group_was_sent_sigterm() {
     // `sleep` still ignores SIGTERM after `exec`. lspcheck starts the server
     // only once the sentinel is ready, so the signal can't come too early.
     assert_killing_lspcheck_stops(r#"trap '' TERM; kill -TERM 0; exec 9>"$1"; echo started >&9; exec sleep 60"#);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dropping_a_session_stops_the_servers_children_even_without_its_sentinel() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = make_fifo(dir.path());
+    // The sentinel leads the group, so the group's id is its pid. The child
+    // holds the fifo open; the server itself is stopped by its own handle.
+    let script = r#"exec 9>"$1"; kill -KILL $(ps -o pgid= -p $$); sleep 60 & echo started >&9; wait"#;
+    let argv = ["sh", "-c", script, "sh"].map(OsString::from);
+    let cmd = ServerCommand::new(&[&argv[..], &[fifo.clone().into()]].concat());
+    let rx = fifo_lines(fifo);
+    let options = Options { sentinel: Some(LSPCHECK.into()), ..Options::default() };
+    let session = Session::start(&cmd, options).await.unwrap();
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(Some("started".to_string())));
+    drop(session);
+    assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(None), "the server's child outlived the session");
 }
 
 #[tokio::test(flavor = "current_thread")]

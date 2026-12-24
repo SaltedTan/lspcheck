@@ -4,9 +4,10 @@
 
 ### Fixed
 
-- On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now stops the server it was
-  running and everything in the server's process group. Before, a server that ignores the end of its input was left
-  running. The scenario's temporary workspace is still left behind.
+- On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now stops the server and
+  everything still in its process group (with `SIGKILL`; descendants that left the group with `setsid` are not stopped).
+  Before, a server that ignores the end of its input was left running. A scenario's temporary workspace (or a workspace
+  recreated by `replay`) is still left behind.
 - **J4** now fails instead of reporting `error` when `lspcheck/unknownRequest` was delivered and went unanswered (for
   example because the server crashed on it) and the follow-up `$/lspcheck/unknownRequest` could then not be written.
   Each of J4's two waits is now tracked separately, so output missed during only one wait no longer excuses the other

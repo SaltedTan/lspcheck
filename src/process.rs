@@ -303,14 +303,13 @@ mod unix {
     }
 
     impl Drop for Group {
-        /// A session dropped before its cleanup: the sentinel kills the group.
+        /// A session dropped before its cleanup: stops the group, and the
+        /// sentinel with it. Until it is reaped, the sentinel keeps the group
+        /// id from being reused, even if it has already exited.
         fn drop(&mut self) {
             if let Some(mut child) = self.sentinel.take() {
-                drop(child.stdin.take());
-                if !reap_within(&mut child, Duration::from_secs(1)) {
-                    let _ = child.kill();
-                    reap_within(&mut child, Duration::from_secs(1));
-                }
+                self.signal(Signal::SIGKILL);
+                reap_within(&mut child, Duration::from_secs(1));
             }
         }
     }
