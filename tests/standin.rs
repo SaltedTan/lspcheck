@@ -44,6 +44,40 @@ fn output_with_watchdog(cmd: &mut Command) -> std::process::Output {
 }
 
 #[test]
+fn killing_lspcheck_stops_the_server_and_its_children() {
+    // The server and a child of its own each hold a connection, which ends
+    // exactly when the process holding it is gone.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let mut lspcheck = Command::new(LSPCHECK)
+        .args(["--only", "L8", "--startup-timeout", "60", "--", STANDIN, "--hold-connections", &address])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for connection in listener.incoming().take(2) {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut lines = std::io::BufRead::lines(std::io::BufReader::new(connection.unwrap()));
+                let _ = tx.send(lines.next().and_then(Result::ok));
+                // An end or a reset: the process is gone either way.
+                let _ = tx.send(lines.next().and_then(Result::ok));
+            });
+        }
+    });
+    let started: Vec<_> = (0..2).map(|_| rx.recv_timeout(Duration::from_secs(45))).collect();
+    lspcheck.kill().unwrap();
+    lspcheck.wait().unwrap();
+    assert_eq!(started, vec![Ok(Some("started".to_string())); 2]);
+    // Left alone, they would go on for a minute.
+    for _ in 0..2 {
+        assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(None), "the server or its child outlived lspcheck");
+    }
+}
+
+#[test]
 fn watchdog_capture_doesnt_block_on_large_output() {
     // LSP lifecycle input makes the stand-in emit over a pipe's capacity on
     // exit. The capture must let it finish and retain the final bytes too.
