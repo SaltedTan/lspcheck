@@ -23,7 +23,10 @@
 //! a process lspcheck started itself. Otherwise a descendant that left the
 //! group and outlived its parent can't be found, and [`Coverage`] says so.
 //!
-//! On Windows only the server process itself is tracked so far.
+//! On Windows only the server process itself is tracked so far. lspcheck puts
+//! itself in a job object there ([`stop_children_with_lspcheck`]), which stops
+//! the server and its descendants once lspcheck is gone, but isn't used to find
+//! leftovers.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
