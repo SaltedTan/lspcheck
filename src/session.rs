@@ -32,6 +32,9 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 pub struct Options {
     /// The executable to run as the process-group sentinel (normally lspcheck itself).
     pub sentinel: Option<PathBuf>,
+    /// A directory the sentinel has removed if lspcheck is stopped before the
+    /// session's cleanup. The caller removes it otherwise.
+    pub temporary: Option<PathBuf>,
     /// The longest any single write may take.
     pub write_timeout: Duration,
     /// The longest header section inspected.
@@ -55,6 +58,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             sentinel: None,
+            temporary: None,
             write_timeout: Duration::from_secs(10),
             max_header: transport::DEFAULT_MAX_HEADER_BYTES,
             max_body: transport::DEFAULT_MAX_BODY_BYTES,
@@ -529,7 +533,7 @@ pub struct Session {
 impl Session {
     /// Starts the server with piped stdio in a process group of its own.
     pub async fn start(cmd: &ServerCommand, opts: Options) -> std::io::Result<Session> {
-        let group = Group::start(opts.sentinel.as_deref()).await?;
+        let group = Group::start(opts.sentinel.as_deref(), opts.temporary.as_deref()).await?;
         let mut c = Command::new(&cmd.program);
         c.args(&cmd.args)
             .stdin(std::process::Stdio::piped())

@@ -1303,6 +1303,7 @@ async fn run_session(
     }
     let opts = Options {
         sentinel: cfg.sentinel.clone(),
+        temporary: Some(root.clone()),
         max_body: cfg.max_body,
         max_output: cfg.max_output,
         workspace_folders: json!([{"uri": file_uri(&root), "name": "workspace"}]),
@@ -1385,6 +1386,8 @@ async fn run_session(
     // server's messages up to its cleanup, not during it.
     let stopping = s.elapsed();
     let finish = s.finish(cfg.leftover_grace).await;
+    // The sentinel no longer minds it, so it goes before the judging.
+    drop(workspace);
     if isolate.is_none()
         && let Some(m) = &mut mutation
         && let Some(from) = m.first_change
@@ -1431,7 +1434,6 @@ async fn run_session(
         }
         None => (None, None),
     };
-    drop(workspace);
     (
         ScenarioRun {
             name,

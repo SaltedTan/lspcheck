@@ -853,7 +853,9 @@ Single crate, `src/` modules:
   errors), frame writer able to split or coalesce on purpose.
 - `process`: spawn with a dedicated process group (Unix) or Job object (Windows). On Unix a small sentinel process
   joins the group first so the PGID can't be recycled while we scan for descendants (the reuse bug virgil-lsp hit), and
-  kills the group if lspcheck itself is stopped before it has cleaned up, by any signal. Kill escalation:
+  kills the group if lspcheck itself is stopped before it has cleaned up, by any signal. It then leaves a process
+  behind, outside the group, that removes the scenario's temporary workspace once the group has been killed; lspcheck
+  names that directory over the sentinel's stdin, never as an argument. Kill escalation:
   SIGTERM, grace, SIGKILL. Descendant scan: Linux `/proc`, macOS `proc_listpids`, Windows job process list.
 - `session`: tokio tasks for stdout (parsed there, so framing evidence is complete even if replies aren't consumed)
   and stderr (always drained); stdin writes bounded by a deadline. Generated request ids are random positive 31-bit

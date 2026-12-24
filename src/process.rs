@@ -10,7 +10,7 @@
 //! while lspcheck is still looking for the server's descendants or signalling
 //! them. If lspcheck itself is stopped before then (by Ctrl-C, a cancelled CI
 //! job or SIGKILL), the sentinel kills the group, so the server isn't left
-//! running.
+//! running, and has the session's temporary workspace removed.
 //!
 //! A descendant that leaves the group with `setsid` is found through its
 //! parent while the parent lives. On Linux lspcheck confirms the parent link
@@ -187,7 +187,10 @@ pub use unix::*;
 mod unix {
     use super::*;
     use nix::sys::signal::{SigHandler, Signal, kill, killpg, signal};
-    use nix::unistd::Pid;
+    use nix::unistd::{ForkResult, Pid, fork, setpgid};
+    use std::io::{Read, Write};
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
     use tokio::io::AsyncReadExt;
@@ -203,16 +206,23 @@ mod unix {
     }
 
     /// What lspcheck writes to the sentinel once it has stopped the group.
+    /// Before it, lspcheck writes the path of the session's temporary
+    /// workspace, empty if it has none, and a NUL, which no path contains.
     const SESSION_ENDED: &[u8] = b"ended";
 
     /// How long lspcheck waits for the sentinel to be ready.
     const SENTINEL_READY_WITHIN: Duration = Duration::from_secs(10);
 
+    /// How long the workspace's removal is retried, for processes still
+    /// dying in it.
+    const REMOVE_WITHIN: Duration = Duration::from_secs(5);
+
     /// The sentinel: holds its process group open until stdin ends, which it
     /// does when lspcheck closes it or is gone. Without [`SESSION_ENDED`]
     /// first, lspcheck didn't stop the group, so the sentinel kills it, and
-    /// itself with it. Only a group it leads: run by hand from a script, it
-    /// would be in someone else's.
+    /// itself with it, and leaves a process behind to remove the workspace.
+    /// Only a group it leads: run by hand from a script, it would be in
+    /// someone else's.
     pub fn run_sentinel() {
         // lspcheck's cleanup and the server itself may signal the whole group,
         // and the sentinel has to outlive that to kill what does too.
@@ -220,11 +230,52 @@ mod unix {
             // SAFETY: ignoring a signal installs no handler.
             let _ = unsafe { signal(s, SigHandler::SigIgn) };
         }
-        let _ = std::io::Write::write_all(&mut std::io::stdout(), b"ready\n");
+        let _ = std::io::stdout().write_all(b"ready\n");
         let mut said = Vec::new();
-        let ended = std::io::Read::read_to_end(&mut std::io::stdin(), &mut said);
-        if ended.is_ok() && said != SESSION_ENDED && nix::unistd::getpgrp() == Pid::this() {
-            let _ = killpg(Pid::this(), Signal::SIGKILL);
+        if std::io::stdin().read_to_end(&mut said).is_err() || nix::unistd::getpgrp() != Pid::this() {
+            return;
+        }
+        // Without the NUL, lspcheck was gone before it had named a workspace.
+        let (workspace, rest) = match said.iter().position(|b| *b == 0) {
+            Some(end) => (&said[..end], &said[end + 1..]),
+            None => (&[][..], &[][..]),
+        };
+        if rest == SESSION_ENDED {
+            return;
+        }
+        if !workspace.is_empty() {
+            remove_once_gone(PathBuf::from(std::ffi::OsString::from_vec(workspace.to_vec())));
+        }
+        let _ = killpg(Pid::this(), Signal::SIGKILL);
+    }
+
+    /// Leaves a process behind, outside the sentinel's group, that removes
+    /// `workspace` once the sentinel is gone, and so once the whole group has
+    /// been sent the SIGKILL that ends it. Returns in the sentinel, with that
+    /// process out of the group's reach.
+    fn remove_once_gone(workspace: PathBuf) {
+        let Ok((mut gone, alive)) = std::io::pipe() else { return };
+        // SAFETY: the sentinel has only this thread, so the child may do
+        // anything the sentinel could.
+        match unsafe { fork() } {
+            Ok(ForkResult::Child) => {
+                drop(alive);
+                // The end of the pipe: the sentinel, its only writer, is gone.
+                let _ = gone.read_to_end(&mut Vec::new());
+                let deadline = Instant::now() + REMOVE_WITHIN;
+                while std::fs::remove_dir_all(&workspace).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::process::exit(0);
+            }
+            Ok(ForkResult::Parent { child }) => {
+                let _ = setpgid(child, child);
+                // Open until the group's SIGKILL ends this process.
+                std::mem::forget(alive);
+            }
+            Err(_) => {}
         }
     }
 
@@ -233,7 +284,9 @@ mod unix {
         /// the server lead its own group (when no sentinel is available). The
         /// sentinel is ready by then, so a signal the server sends its group
         /// can't end it; one that isn't ready in time still holds the group.
-        pub async fn start(exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
+        /// It has `temporary` removed if lspcheck is gone before
+        /// [`Group::close`].
+        pub async fn start(exe: Option<&Path>, temporary: Option<&Path>) -> std::io::Result<Option<Group>> {
             use std::os::unix::process::CommandExt;
             let Some(exe) = exe else { return Ok(None) };
             let mut child = Command::new(exe)
@@ -244,6 +297,10 @@ mod unix {
                 .process_group(0)
                 .spawn()?;
             let pid = child.id() as i32;
+            // A path fits an empty pipe, so this can't block.
+            let mut named = temporary.map(|path| path.as_os_str().as_bytes().to_vec()).unwrap_or_default();
+            named.push(0);
+            let _ = child.stdin.as_mut().expect("piped stdin").write_all(&named);
             let stdout = child.stdout.take().expect("piped stdout");
             let group = Group { pgid: pid, own: vec![pid], sentinel: Some(child) };
             let mut stdout = tokio::process::ChildStdout::from_std(stdout)?;
@@ -291,8 +348,8 @@ mod unix {
         pub fn close(&mut self) {
             if let Some(mut child) = self.sentinel.take() {
                 if let Some(mut stdin) = child.stdin.take() {
-                    // A few bytes to an empty pipe: this can't block.
-                    let _ = std::io::Write::write_all(&mut stdin, SESSION_ENDED);
+                    // A few bytes to a nearly empty pipe: this can't block.
+                    let _ = stdin.write_all(SESSION_ENDED);
                 }
                 if !reap_within(&mut child, Duration::from_secs(1)) {
                     let _ = child.kill();
@@ -814,7 +871,10 @@ mod other {
     }
 
     impl Group {
-        pub async fn start(_exe: Option<&std::path::Path>) -> std::io::Result<Option<Group>> {
+        pub async fn start(
+            _exe: Option<&std::path::Path>,
+            _temporary: Option<&std::path::Path>,
+        ) -> std::io::Result<Option<Group>> {
             Ok(None)
         }
         pub fn led_by(pid: i32) -> Group {
