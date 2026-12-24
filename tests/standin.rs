@@ -2556,8 +2556,10 @@ fn a_missing_server_is_an_error_not_a_failure() {
 #[test]
 fn unreadable_frames_make_other_failures_inconclusive() {
     // Every frame has a NUL in a header, so no reply can be read: F1 fails,
-    // and what that hides is an error, not a failure.
-    let r = fault("all-nul-headers");
+    // and what that hides is an error, not a failure. Every scenario waits out
+    // the startup timeout, so the usual 5 s would bring the run close to
+    // WATCHDOG.
+    let r = run(&["--fault", "all-nul-headers"], &["--startup-timeout", "2"]);
     expect(&r, "F1", "fail");
     for (id, v) in &r.verdicts {
         if id != "F1" {

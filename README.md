@@ -458,7 +458,8 @@ it can't confirm the link, since the parent's pid may have passed to another pro
 reports `N/E` for now.
 
 If lspcheck itself is stopped partway, by Ctrl-C or even `SIGKILL`, the server's process group is killed on Linux and
-macOS. A descendant that left the group isn't, and on Windows the server may keep running.
+macOS and the scenario's temporary workspace is removed. A descendant that left the group isn't killed, a workspace
+recreated by `replay` stays, and on Windows the server may keep running and the temporary workspace stays.
 
 ## Development
 

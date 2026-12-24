@@ -38,7 +38,8 @@ fn fifo_lines(fifo: std::path::PathBuf) -> std::sync::mpsc::Receiver<Option<Stri
 }
 
 /// Runs lspcheck on a server given as a shell script, kills lspcheck once the
-/// server says it has started, and checks that the server is stopped too.
+/// server says it has started, and checks that the server is stopped too and
+/// the temporary workspace removed.
 ///
 /// The script gets a fifo as `$1` and holds it open for as long as it runs, so
 /// the fifo ends exactly when the server is gone. It must leave its stdin and
@@ -47,20 +48,32 @@ fn fifo_lines(fifo: std::path::PathBuf) -> std::sync::mpsc::Receiver<Option<Stri
 fn assert_killing_lspcheck_stops(server: &str) {
     let dir = tempfile::tempdir().unwrap();
     let fifo = make_fifo(dir.path());
+    let temp = dir.path().join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let workspaces = || std::fs::read_dir(&temp).unwrap().count();
     let mut lspcheck = std::process::Command::new(LSPCHECK)
-        .args(["--only", "L8", "--exit-timeout", "60", "--", "sh", "-c", server, "sh"])
+        .args(["--only", "L8", "--startup-timeout", "60", "--", "sh", "-c", server, "sh"])
         .arg(&fifo)
+        .env("TMPDIR", &temp)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let rx = fifo_lines(fifo);
     let started = rx.recv_timeout(Duration::from_secs(30));
+    let before = workspaces();
     // SIGKILL, so nothing lspcheck itself could do on the way out counts.
     lspcheck.kill().unwrap();
     lspcheck.wait().unwrap();
     assert_eq!(started, Ok(Some("started".to_string())));
     // Left alone, the server would go on for 60 s.
     assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(None), "the server outlived lspcheck");
+    // The workspace was there while lspcheck ran.
+    assert_eq!(before, 1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while workspaces() > 0 {
+        assert!(std::time::Instant::now() < deadline, "the workspace was left behind");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
