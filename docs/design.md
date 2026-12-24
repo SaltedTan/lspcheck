@@ -27,7 +27,7 @@ lspcheck -- gopls                          # default checks, temp workspace, no 
 lspcheck --profile go.toml -- gopls serve  # with a sample workspace and settings
 lspcheck --json report.json --junit junit.xml --transcripts out/ -- ./my-server --stdio
 lspcheck list                              # the check catalogue with spec references
-lspcheck replay out/L5.jsonl -- ./my-server   # re-run one failing session
+lspcheck replay out/after-shutdown.jsonl -- ./my-server   # re-run one failing session
 ```
 See the [README](../README.md#exit-status) for exit statuses and `--strict`.
 
