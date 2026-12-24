@@ -529,7 +529,7 @@ pub struct Session {
 impl Session {
     /// Starts the server with piped stdio in a process group of its own.
     pub async fn start(cmd: &ServerCommand, opts: Options) -> std::io::Result<Session> {
-        let group = Group::start(opts.sentinel.as_deref())?;
+        let group = Group::start(opts.sentinel.as_deref()).await?;
         let mut c = Command::new(&cmd.program);
         c.args(&cmd.args)
             .stdin(std::process::Stdio::piped())

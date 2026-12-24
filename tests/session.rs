@@ -16,15 +16,18 @@ use tokio::time::Instant;
 const LSPCHECK: &str = env!("CARGO_BIN_EXE_lspcheck");
 const STANDIN: &str = env!("CARGO_BIN_EXE_lspcheck-standin");
 
-#[test]
-fn killing_lspcheck_stops_a_server_that_ignores_the_end_of_its_input() {
+/// Runs lspcheck on a server given as a shell script, kills lspcheck once the
+/// server says it has started, and checks that the server is stopped too.
+///
+/// The script gets a fifo as `$1` and the stand-in as `$2`. It holds the fifo
+/// open for as long as it runs, so the fifo ends exactly when the server is
+/// gone.
+#[track_caller]
+fn assert_killing_lspcheck_stops(server: &str) {
     use std::io::BufRead;
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("alive");
     assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
-    // The server holds the fifo open for as long as it runs, so the fifo
-    // ends exactly when the server is gone.
-    let server = r#"exec 9>"$1"; echo started >&9; exec "$2" --fault ignore-eof"#;
     let mut lspcheck = std::process::Command::new(LSPCHECK)
         .args(["--only", "L8", "--exit-timeout", "60", "--", "sh", "-c", server, "sh"])
         .args([fifo.as_os_str(), STANDIN.as_ref()])
@@ -43,6 +46,21 @@ fn killing_lspcheck_stops_a_server_that_ignores_the_end_of_its_input() {
     assert_eq!(started, Ok(Some("started".to_string())));
     // Left alone, the stand-in would go on for 60 s.
     assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(None), "the server outlived lspcheck");
+}
+
+#[test]
+fn killing_lspcheck_stops_a_server_that_ignores_the_end_of_its_input() {
+    assert_killing_lspcheck_stops(r#"exec 9>"$1"; echo started >&9; exec "$2" --fault ignore-eof"#);
+}
+
+#[test]
+fn killing_lspcheck_stops_a_server_whose_group_was_sent_sigterm() {
+    // The whole group has been signalled before the script reports, and the
+    // stand-in still ignores SIGTERM after `exec`. lspcheck starts the server
+    // only once the sentinel is ready, so the signal can't come too early.
+    assert_killing_lspcheck_stops(
+        r#"trap '' TERM; kill -TERM 0; exec 9>"$1"; echo started >&9; exec "$2" --fault ignore-eof"#,
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
