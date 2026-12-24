@@ -17,6 +17,9 @@
 - **L5** is now judged in a server process of its own (scenario `after-shutdown`) rather than after L3's second
   `initialize`. A server that exited or stopped answering at that second `initialize` got `error` for L5; it now gets
   the verdict its answer after `shutdown` earns. A full run starts the server once more than before.
+- **L4** and **L5** now answer what the server asks for during the 300 ms before `shutdown` is sent. A server still
+  making its startup requests then, and that exits when an answer arrives after `shutdown`, as texlab does, got
+  verdicts that varied from run to run.
 - On Windows, the workspace's path and URIs now use the real path, as on Linux and macOS, instead of a short name such
   as `C:\Users\RUNNER~1`. A server that reports documents by their real path, as some do, had its positions and
   diagnostics taken for other documents', leaving D1, D2, D3 and D5 `not-exercised`.

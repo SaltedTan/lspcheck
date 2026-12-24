@@ -181,6 +181,10 @@ const FAULTS: &[(&str, &str)] = &[
     ("exit-on-shutdown", "exit right after replying to shutdown"),
     ("crash-after-shutdown", "answer shutdown, then exit without replying to the next request"),
     (
+        "startup-request-chain",
+        "after initialized, send five requests, each once the last is answered, and exit if an answer comes after shutdown",
+    ),
+    (
         "close-stdin-before-initialize-reply",
         "on initialize, close stdin, then send the result and exit, so initialized can't be sent",
     ),
@@ -690,6 +694,11 @@ const FAULTS: &[(&str, &str)] = &[
     ),
 ];
 
+/// One of startup-request-chain's requests.
+fn chained_request(id: i64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "workspace/configuration", "params": {"items": []}})
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -958,6 +967,15 @@ fn main() {
         // An answer to one of this server's own requests: nothing to do.
         if msg.get("method").is_none() && (msg.get("result").is_some() || msg.get("error").is_some()) {
             with_result_answered |= msg.get("id").is_some_and(|id| id == "with-result");
+            if fault("startup-request-chain") {
+                if shut_down {
+                    eprintln!("standin: an answer came after shutdown");
+                    std::process::exit(1);
+                }
+                if let Some(n) = msg.get("id").and_then(Value::as_i64).filter(|n| (901..905).contains(n)) {
+                    out.frame(&chained_request(n + 1));
+                }
+            }
             // Once the first progress request is answered, its id is free again.
             if fault("reuse-answered-request-id") && !reused_id && msg.get("id") == Some(&json!(1)) {
                 reused_id = true;
@@ -1458,6 +1476,9 @@ fn main() {
                         &json!({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": params}),
                     );
                 }
+            }
+            if method == "initialized" && fault("startup-request-chain") {
+                out.frame(&chained_request(901));
             }
             if method == "initialized" && fault("register-sync") {
                 // A dynamic registration lspcheck didn't ask for; it answers

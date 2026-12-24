@@ -1843,6 +1843,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
         ctx.pass("J4");
     }
 
+    finish_startup(ctx).await;
     let since = ctx.s.elapsed();
     // L4's pass, once the server is seen running just before exit is sent.
     let pass = match ctx.s.call("shutdown", None, t).await {
@@ -1884,6 +1885,14 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
         return ctx.report("L6", Verdict::Error, format!("could not send exit: {e}"));
     }
     judge_exit(ctx, "L6", 0).await;
+}
+
+/// Answers what the server asks for after `initialized`, for a moment, before
+/// a `shutdown` whose aftermath is judged. A server may ask one thing after
+/// another, and one that exits when an answer reaches it after `shutdown`
+/// would otherwise get a verdict that depends on lspcheck's timing.
+async fn finish_startup(ctx: &mut Ctx<'_>) {
+    ctx.s.drain(Instant::now() + Duration::from_millis(300)).await;
 }
 
 /// Why a reply to `shutdown` breaks L4, if it does. LSP's result is null,
@@ -2563,9 +2572,10 @@ async fn after_shutdown(ctx: &mut Ctx<'_>) {
         return ctx.report("L5", Verdict::Error, format!("initialize didn't succeed: {why}"));
     }
     let t = ctx.cfg.request_timeout;
-    // Lets the server finish with `initialized`, and lspcheck answer what it
-    // asks for then, before `shutdown`. Its answer decides nothing.
+    // Lets the server finish with `initialized` before `shutdown`. Its answer
+    // decides nothing.
     let _ = ctx.s.call(PROBE, Some(json!({})), t).await;
+    finish_startup(ctx).await;
     if let Err(e) = ctx.s.call("shutdown", None, t).await {
         return ctx.report("L5", Verdict::Error, format!("shutdown: {}", describe_call_error(&e, t)));
     }
