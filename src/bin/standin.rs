@@ -69,6 +69,7 @@ const FAULTS: &[(&str, &str)] = &[
         "answer a second initialize with an error whose code, 2147483648, is outside LSP's integers",
     ),
     ("exit-on-reinitialize", "exit on a second initialize"),
+    ("ignore-reinitialize", "never answer a second initialize"),
     ("post-shutdown-results", "answer requests after shutdown normally"),
     ("post-shutdown-error-no-message", "answer a request after shutdown with InvalidRequest and no message"),
     ("ignore-eof", "keep running when stdin ends"),
@@ -1829,6 +1830,9 @@ fn main() {
         if method == "initialize" && initialized && !fault("reinitialize") {
             if fault("exit-on-reinitialize") {
                 std::process::exit(3);
+            }
+            if fault("ignore-reinitialize") {
+                continue;
             }
             let mut reply = err(&id, -32600, "already initialized");
             if fault("reinitialize-error-no-message") {

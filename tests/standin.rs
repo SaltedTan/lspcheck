@@ -2013,11 +2013,27 @@ fn a_frame_skipped_after_the_initialize_answer_leaves_l1_passing() {
 #[test]
 fn a_second_initialize_must_get_an_error_and_leave_the_server_serving() {
     only_fails(&fault("reinitialize"), &["L3"]);
-    // Exiting fails L3, and leaves L5 unjudged rather than failed.
-    let r = fault("exit-on-reinitialize");
-    expect(&r, "L3", "fail");
-    expect(&r, "L5", "error");
-    assert!(r.verdicts.iter().all(|(id, v)| id == "L3" || v != "fail"), "{}", r.stdout);
+    // Exiting, or never answering, fails L3 alone: L5 asks a server that
+    // got no second initialize.
+    for name in ["exit-on-reinitialize", "ignore-reinitialize"] {
+        let r = fault(name);
+        only_fails(&r, &["L3"]);
+        expect(&r, "L5", "pass");
+    }
+}
+
+#[test]
+fn the_workspace_uri_names_the_real_path() {
+    // On macOS the temporary directory is reached through a symbolic link,
+    // and on GitHub's Windows runners through a short name (RUNNER~1).
+    let (_, t, _keep) = run_with_transcripts(&[], &["--only", "L4"]);
+    let sent = sent_initializes(&t.join("lifecycle.jsonl"));
+    let real = std::env::temp_dir().canonicalize().unwrap();
+    let real = real.to_str().unwrap();
+    let parent = lspcheck::checks::file_uri(std::path::Path::new(real.strip_prefix(r"\\?\").unwrap_or(real)));
+    let root = sent[0]["rootUri"].as_str().unwrap();
+    assert!(root.starts_with(&format!("{parent}/lspcheck-")), "{root} isn't in {parent}");
+    assert_eq!(sent[0]["workspaceFolders"][0]["uri"], root);
 }
 
 #[test]
