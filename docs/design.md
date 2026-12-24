@@ -17,6 +17,8 @@ unregistered dynamically, or one it could register dynamically when lspcheck mis
 v0.7.1: L5 is judged in a scenario of its own, `after-shutdown`; L4's and L5's scenarios go on answering the server for
 300 ms before `shutdown`; the workspace path is canonical on Windows too; and the sentinel stops the server's process
 group when lspcheck is stopped partway.
+Unreleased: a profile's [`[client].remove_capabilities`](#profiles-optional-toml) removes client capability paths
+before `[client.capabilities]` is merged.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -742,27 +744,34 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
 - **`[client.capabilities]`** (a table) is converted to JSON by the same rules as `initialization_options`, and
   merged into the client capabilities of every initialize lspcheck sends (each scenario's, L3's second one, the
   pre-initialize scenario's, and the mutation scenario's, isolated reruns included) as an RFC 7386 JSON Merge Patch
-  applied last: objects merge key by key, and arrays and scalars replace lspcheck's. TOML has no null, so nothing is
-  deleted: lspcheck's own capabilities, and the documents and capabilities scenarios' additions, stay where the
-  profile is silent. The merge happens in `Ctx::with_profile`, where `initializationOptions` is added. A string,
-  such as the placeholder `"default"` once documented here, is refused with a message showing the table form. Before
-  any scenario runs, lspcheck refuses:
+  applied last: objects merge key by key, and arrays and scalars replace lspcheck's. lspcheck's own capabilities,
+  and the documents and capabilities scenarios' additions, stay where the profile is silent.
+  `[client].remove_capabilities` is a list of dot-separated paths into those capabilities. Each path is removed from
+  lspcheck's own set before the table is merged, so naming a path in both sends the profile's value there, and a path
+  absent from a set removes nothing. Removing the last key of an object leaves the object empty. An entry that is
+  empty, has an empty part, or names no capability in any set lspcheck sends is a usage error. Both steps happen in
+  `checks::profile_capabilities`,
+  called by `Ctx::with_profile` (where `initializationOptions` is added) and by the validation below, so what is
+  validated is what is sent. A string, such as the placeholder `"default"` once documented here, is refused with a
+  message showing the table form. Before any scenario runs, lspcheck refuses:
   - `textDocument.synchronization.dynamicRegistration = true`: lspcheck doesn't follow sync registrations, so a
     server that registered another sync kind would get changes it doesn't expect, and D1, D3 and the mutation checks
     would judge text the server never had.
   - a `general.positionEncodings` entry other than `utf-8`, `utf-16` or `utf-32`, which lspcheck can't count
     positions in. An empty array is allowed: only UTF-16 is then lawful.
-  - a merged set that isn't of the meta-model's `ClientCapabilities` type, for each distinct set (the base, the
-    documents scenario's, and the one the capabilities and mutation scenarios share). The error names the path, what
-    is required there, and the scenarios whose initialize it affects. A partial structure can be whole on top of one
-    set and missing required fields on another (`textDocument.semanticTokens.formats` alone, for instance).
+  - a set that isn't of the meta-model's `ClientCapabilities` type, after removals and merges, for each distinct
+    set (the base, the documents scenario's, and the one the capabilities and mutation scenarios share). This runs
+    when only `remove_capabilities` is given too. The error names the path, what is required there, and the scenarios
+    whose initialize it affects. A partial structure can be whole on top of one set and missing required fields on
+    another (`textDocument.semanticTokens.formats` alone, for instance).
 
   A key the 3.17 meta-model doesn't name is sent anyway, and lspcheck warns once per key on stderr; real editors send
   3.18 and proposed keys. The search follows structures, structure literals and type aliases, not `or` types, arrays
   or `LSPAny` (so not `experimental`). Other dynamic registrations are allowed: a server may then register a feature
   instead of advertising it, which costs K1 and D coverage, never a verdict. With `workspace.workspaceFolders =
-  false`, lspcheck sends no `workspaceFolders` param, so the initialize doesn't contradict itself; `rootUri` and
-  `rootPath` still name the workspace. It answers server requests the same way whatever was advertised; every such
+  false` or absent (including removed), lspcheck sends no `workspaceFolders` param, so the initialize doesn't
+  contradict itself; `rootUri` and `rootPath` still name the workspace. It answers server requests the same way
+  whatever was advertised; every such
   answer stays lawful. Transcripts record the merged `initialize`, so a replay
   sends it again unchanged.
 - **`configuration`** (a table). Each `workspace/configuration` item is answered by looking up its `section` as a

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- Profiles can now remove client capabilities with `[client].remove_capabilities`: for example, to omit a capability
+  that makes a server stall or reject `initialize` (such as `textDocument.moniker` on lemminx 0.11), or to test a
+  server without an optional client feature. Each entry is a dot-separated path removed from lspcheck's own
+  capabilities in every `initialize` before `[client.capabilities]` is merged, so a path named in both sends the
+  profile's value. Removing the last key of an object leaves that object empty; removing `workspace.workspaceFolders`
+  (or `workspace`) omits the `workspaceFolders` param. Empty paths, empty parts, and paths lspcheck sends in no
+  scenario are usage errors, and the resulting capabilities are still validated against LSP 3.17 `ClientCapabilities`
+  even when `[client.capabilities]` is omitted.
+
 ### Fixed
 
 - On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now removes the

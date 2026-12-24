@@ -51,8 +51,8 @@ alone: marksman (headings), zls without zig (parsed file), terraform-ls (parsed 
 texlab (parsed file, no other files or build output). The other profiles leave it out, with a comment saying why. The
 diagnostics of gopls, rust-analyzer, basedpyright and clangd depend on what each loads beside the text (module graph,
 sysroot, type stubs, system headers). lua-language-server sometimes labels stale diagnostics with a new version (its
-`D1 fail|pass` line). For lemminx it makes no difference. Without `expect`, a recovery not seen is `ERROR`, as the
-design intends. No profile sets `no_errors`: with pushed diagnostics it makes every case wait the whole
+`D1 fail|pass` line). lemminx recovers in every case, but has only been measured over 10. Without `expect`, a recovery
+not seen is `ERROR`, as the design intends. No profile sets `no_errors`: with pushed diagnostics it makes every case wait the whole
 `recovery_timeout`, and with `expect` stated it adds little.
 
 Nothing changes in default runs: `ci/stock-servers/compare` matched the ruff, texlab, lemminx and marksman baselines
@@ -77,15 +77,17 @@ period and the baselines. "Per case" is the time from one case's plan to the nex
 | texlab | fail | pass | error | N/E | N/E | skip | pass | 46–47 | 2.4 | 0.03 / 0.08 (3 cases) | 52, 0.03 / 0.09 |
 | zls | pass | pass | pass | pass | N/E | fail | pass | 17 | 2.1 | 0.00 / 0.01 | 17, 0.00 / 0.01 |
 | terraform-ls | pass | pass | pass | pass | N/E | skip | pass | 83 | 7.3–7.5 | 0.04 / 0.07 | 84, 0.07 / 0.10 |
-| lemminx | error | error | error | pass | N/E | pass | error | 195 | 60.0 | — (no case ran) | 196, — |
+| lemminx | pass | pass | pass | pass | N/E | pass | pass | 75–77 | 2.0–2.1 | — | not rerun |
 
 Probes used for M3 (unadvertised ones are dropped automatically): documentSymbol, foldingRange and pushed
 diagnostics for gopls and clangd; documentSymbol, foldingRange and pulled diagnostics for rust-analyzer;
-documentSymbol and foldingRange for lua-language-server, zls and texlab; documentSymbol and pushed diagnostics for
-basedpyright; documentSymbol alone for marksman and terraform-ls; pulled diagnostics alone for ruff. Every case that
-reached its restoration recovered within 0.5 s, most within a few milliseconds. M2's error answers are lawful answers
-and are counted in its detail: gopls answers some requests with error code 0, clangd with -32001, rust-analyzer with
--32602 and terraform-ls with -32098.
+documentSymbol and foldingRange for lua-language-server, zls, texlab and lemminx; documentSymbol and pushed
+diagnostics for basedpyright; documentSymbol alone for marksman and terraform-ls; pulled diagnostics alone for ruff.
+Every case that reached its restoration recovered within 0.5 s, most within a few milliseconds. M2's error answers are
+lawful answers and are counted in its detail: gopls answers some requests with error code 0, clangd with -32001,
+rust-analyzer with -32602, terraform-ls with -32098 and lemminx with -32603. lemminx's profile removes
+`textDocument.moniker`, which lemminx never answers in an `initialize`, so M1 to M3 and K1 run and pass, and J7 sees
+its `workspace/configuration` requests and passes too. Its row was measured after that change, in two quiet runs only.
 
 ### Each FAIL and ERROR
 
@@ -97,10 +99,6 @@ and are counted in its detail: gopls answers some requests with error code 0, cl
   with both splits confirms it is valid under the specification's split, and that under a `\n`-only split line 2
   doesn't exist. lspcheck checks every change it sends with `text::apply_change`. M3 is `ERROR` because the run
   stopped before the remaining cases' recovery was judged. Case 2 alone reproduces the crash. Same in all four runs.
-- **lemminx M1, M2, M3 and K1 `ERROR`** (a known server bug). lemminx never answers an `initialize` whose client
-  capabilities include `textDocument.moniker: {}`, which K1's capabilities scenario and the mutation scenario both
-  send, so no case runs. This is the same bug as its stock `K1 error`. A profile can't remove a client capability:
-  `[client.capabilities]` only adds and replaces keys.
 - **D1 `FAIL` for rust-analyzer, lua-language-server and clangd** comes from the documents scenario, as in their stock
   baselines. In the mutation scenario D1 passes for all three: 8, 2 and 10 informative positions.
 - **zls D6 `FAIL`** comes from the documents scenario, as in its baseline (its `\n`-only line split). The mutation
@@ -181,7 +179,7 @@ quiet machine (about 7 s for basedpyright under load), and 100 cases at most 32 
 doesn't recover: each takes `recovery_timeout`, and when one fault desynchronizes the document, every later case does.
 
 - **Matrix: 10 cases**, as the design planned. Verdicts were the same in all four runs except gopls's D1 above, and
-  the scenario took under 10 s for every server but lemminx. Ten cases already find texlab's crash (the same
+  the scenario took under 10 s for every server. Ten cases already find texlab's crash (the same
   lone-`\r` handling, reached in case 2). They don't reach case 30: a larger count would add the lone-`\r` findings
   above, but would cost 10 to 40 minutes per job for gopls, rust-analyzer, clangd and terraform-ls, and no repeated
   runs at that count have shown those verdicts stable. If the matrix should cover them, 40 cases (10 desynchronized
@@ -207,11 +205,10 @@ server's `.verdicts`, and these:
 | texlab | fail | pass | error | not-exercised | not-exercised | skip | pass |
 | zls | pass | pass | pass | pass | not-exercised | fail | pass |
 | terraform-ls | pass | pass | pass | pass | not-exercised | skip | pass |
-| lemminx | error | error | error | pass | not-exercised | pass | error |
+| lemminx | pass | pass | pass | pass | not-exercised | pass | pass |
 
 rust-analyzer's stock `D1` line has no alternative. The other stock alternatives (gopls's framing race,
-lua-language-server's diagnostics race, rust-analyzer's descendant) still apply and were carried over. lemminx's job
-adds a minute for no evidence and runs anyway, for a uniform matrix; that is the maintainer's choice.
+lua-language-server's diagnostics race, rust-analyzer's descendant) still apply and were carried over.
 
 ## The matrix's first runs
 
@@ -225,4 +222,5 @@ The workflow ran three times on the change that added the jobs (2026-11-15, one 
 file. gopls's D1 was `pass` in the runs inspected, and lua-language-server's documents-scenario D1 and D3 took both of
 their recorded values (`fail` in one run, `pass` in another), as in its default job; its mutation-scenario checks
 passed. A mutation job took 1 to 4 minutes, at most about a minute longer than its server's default job; lemminx's was
-the longest (about 4 minutes, its `initialize` timeouts).
+the longest (about 4 minutes, its `initialize` timeouts). These runs came before lemminx's profile removed
+`textDocument.moniker`, so its file then recorded `ERROR` for M1 to M3 and K1.

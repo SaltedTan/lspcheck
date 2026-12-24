@@ -5530,6 +5530,61 @@ fn mutation_k1_isnt_inconclusive_over_missed_output_when_every_method_not_found_
 }
 
 #[test]
+fn removing_a_capability_the_server_stalls_on_lets_k1_pass() {
+    let r = run(&["--fault", "ignore-initialize-with-moniker"], &["--only", "K1"]);
+    expect(&r, "K1", "error");
+
+    let (path, _keep) = profile("[client]\nremove_capabilities = [\"textDocument.moniker\"]\n");
+    let r = with_profile(&["ignore-initialize-with-moniker"], &path);
+    only_fails(&r, &[]);
+    expect(&r, "K1", "pass");
+}
+
+#[test]
+fn profile_remove_capabilities_reach_every_initialize() {
+    let mutation = std::fs::read_to_string(mutation_profile()).unwrap();
+    let (path, _keep) = profile(&format!(
+        "{mutation}\n[client]\nremove_capabilities = [\"textDocument.moniker\", \"general.positionEncodings\"]\n"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let t = dir.path().join("t");
+    let server = [STANDIN, "--fault", "exit-on-unbalanced"];
+    run_command_in(&["--profile", path.to_str().unwrap(), "--mutate"], &server, None, t.clone());
+    let mut n = 0;
+    for entry in std::fs::read_dir(&t).unwrap() {
+        let file = entry.unwrap().path();
+        for params in sent_initializes(&file) {
+            let caps = &params["capabilities"];
+            assert!(caps["textDocument"].get("moniker").is_none(), "{}: {caps}", file.display());
+            // The rest stays, and an object that lost its last key is empty.
+            assert_eq!(caps["general"], serde_json::json!({}), "{}", file.display());
+            assert_eq!(caps["window"]["workDoneProgress"], true, "{}: {caps}", file.display());
+            assert!(caps["textDocument"]["hover"].is_object(), "{}: {caps}", file.display());
+            n += 1;
+        }
+    }
+    assert_eq!(n, lspcheck::checks::SCENARIOS.len() + 2, "{n}");
+}
+
+#[test]
+fn profile_removing_workspace_folders_sends_none() {
+    let (path, _keep) = profile("[client]\nremove_capabilities = [\"workspace.workspaceFolders\"]\n");
+    let (r, t, _keep_t) = run_with_transcripts(&[], &["--profile", path.to_str().unwrap()]);
+    only_fails(&r, &[]);
+    let mut n = 0;
+    for entry in std::fs::read_dir(&t).unwrap() {
+        let file = entry.unwrap().path();
+        for params in sent_initializes(&file) {
+            assert!(params["capabilities"]["workspace"].get("workspaceFolders").is_none(), "{}", file.display());
+            assert!(params.get("workspaceFolders").is_none(), "{}: {params}", file.display());
+            assert!(params["rootUri"].is_string(), "{}: {params}", file.display());
+            n += 1;
+        }
+    }
+    assert_eq!(n, lspcheck::checks::SCENARIOS.len(), "{n}");
+}
+
+#[test]
 fn profile_without_workspace_folders_sends_none() {
     let (path, _keep) = capabilities_profile("workspace.workspaceFolders = false\n");
     let (r, t, _keep_t) = run_with_transcripts(&[], &["--profile", path.to_str().unwrap()]);

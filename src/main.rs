@@ -247,6 +247,7 @@ fn main() {
         workspace: p.workspace,
         initialization_options: p.initialization_options,
         client_capabilities: p.client_capabilities,
+        remove_capabilities: p.remove_capabilities,
         configuration: p.configuration,
         allowed_descendants: p.allowed_descendants,
         skip: p.skip,

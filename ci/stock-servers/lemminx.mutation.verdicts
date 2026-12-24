@@ -12,7 +12,7 @@ J3 pass
 J4 fail
 J5 pass
 J6 pass
-J7 not-exercised
+J7 pass
 L1 fail
 L2 pass
 L3 fail
@@ -31,12 +31,12 @@ D3 pass
 D4 pass
 D5 pass
 D6 pass
-K1 error
+K1 pass
 K2 pass
 R1 pass
 R2 pass
 R3 pass
 R4 pass
-M1 error
-M2 error
-M3 error
+M1 pass
+M2 pass
+M3 pass

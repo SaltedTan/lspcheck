@@ -687,6 +687,10 @@ const FAULTS: &[(&str, &str)] = &[
         "lawful: give document symbols kind 27 and tags 8 and 18, and diagnostics tag 9, values LSP 3.17 doesn't list \
          (clients must handle unknown ones)",
     ),
+    (
+        "ignore-initialize-with-moniker",
+        "never answer an initialize whose client capabilities include textDocument.moniker",
+    ),
     ("needs-init-option", "refuse to initialize unless initializationOptions has standin = \"ready\""),
     (
         "needs-workspace-file",
@@ -1870,6 +1874,11 @@ fn main() {
             continue;
         }
         if method == "initialize" {
+            if fault("ignore-initialize-with-moniker")
+                && msg.pointer("/params/capabilities/textDocument/moniker").is_some()
+            {
+                continue;
+            }
             if fault("mutation-error-message") {
                 out.frame(&json!({
                     "jsonrpc": "2.0", "method": "window/logMessage",
