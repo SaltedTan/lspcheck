@@ -30,12 +30,24 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # Two halves of about equal time. The second filter is the first's
+        # inverse, so each test runs in exactly one, whatever it is called.
+        half:
+          - { name: 1/2, filter: fail read }
+          - { name: 2/2, filter: --skip fail --skip read }
+    name: test (${{ matrix.os }}, ${{ matrix.half.name }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # Most tests wait out a server's silence and use little CPU, so the
+      # default of one test per core leaves a runner idle.
+      RUST_TEST_THREADS: 8
+      # Panics still give their line without it, and it builds faster.
+      CARGO_PROFILE_TEST_DEBUG: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      - run: cargo test --locked --all-features
+      - run: cargo test --locked --all-features -- ${{ matrix.half.filter }}

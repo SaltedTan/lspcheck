@@ -244,6 +244,14 @@ fn sent_messages(transcript: &std::path::Path) -> Vec<Message> {
         .collect()
 }
 
+/// Declares a test for each row, which calls `$check` with it. A row that
+/// waits out timeouts then runs beside the others, instead of after them.
+macro_rules! test_each {
+    ($check:ident: $($(#[$attr:meta])* $test:ident($($row:expr),*);)*) => {
+        $($(#[$attr])* #[test] fn $test() { $check($($row),*) })*
+    };
+}
+
 fn fault(name: &str) -> Run {
     run(&["--fault", name], &[])
 }
@@ -478,88 +486,89 @@ fn aggregate_reports_reference_recorded_transcript_directory() {
     assert!(text.contains(&format!("- F1: transcripts: `{}`\n", transcripts.display())), "{text}");
 }
 
-#[test]
-fn lawful_variations_fail_nothing() {
-    for name in [
-        "extension-header",
-        "decimal-ids",
-        "long-header",
-        "answers-reordered",
-        "slow-reads",
-        "big-dollar-reply",
-        "newline-after-body",
-        "defer-until-next",
-        "cancelled-other-error",
-        "utf8-encoding",
-        "past-line-end",
-        "grapheme-split",
-        "foreign-locations",
-        "positions-in-data",
-        "no-diagnostics",
-        "unversioned-diagnostics",
-        "full-sync",
-        "stale-diagnostics",
-        "stale-unversioned-diagnostics",
-        "no-change-sync",
-        "register-other",
-        "unopened-error",
-        "closed-from-disk",
-        "disk-diagnostics-after-close",
-        "empty-selection",
-        "reuse-answered-request-id",
-        "await-progress-answer",
-        "wrong-params-other-code",
-        "trailing-fragment",
-        "silent-on-bad-json",
-        "bad-json-reply-at-shutdown",
-        "slow-large-document",
-        "capability-other-error",
-        "echo-positions",
-        "extra-properties",
-        "custom-folding-range-kind",
-        "unknown-kinds-and-tags",
-        "shutdown-exception",
-    ] {
-        let r = if name == "slow-large-document" {
-            run(&["--fault", name], &["--timeout", "1", "--startup-timeout", "10", "--large-document-mib", "2"])
-        } else {
-            fault(name)
-        };
-        if name == "wrong-params-other-code" {
-            expect(&r, "R2", "pass");
-            assert!(r.stdout.contains("not InvalidParams (which is preferred)"), "{}", r.stdout);
-        }
-        if name == "shutdown-exception" {
-            assert!(
-                r.stdout.contains("shutdown returned error -32603 (exception during shutdown), which LSP allows"),
-                "{}",
-                r.stdout
-            );
-        }
-        if name == "capability-other-error" {
-            assert!(r.stdout.contains("-32803 (RequestFailed) for textDocument/documentColor"), "{}", r.stdout);
-        }
-        if name == "slow-large-document" {
-            expect(&r, "R3", "pass");
-            assert!(r.server_stderr.contains("slow-large-document sleeping"), "{}", r.server_stderr);
-            assert!(r.stdout.contains("following didOpen of a 2 MiB document"), "{}", r.stdout);
-        }
-        // With no versioned publish for the opened document, D2 has nothing
-        // to judge and is not exercised instead of passing. A server that
-        // takes no changes gives D3 none to judge, so it skips.
-        let mut expected: Vec<(&str, &str)> = Vec::new();
-        if matches!(name, "no-diagnostics" | "unversioned-diagnostics") {
-            expected.push(("D2", "not-exercised"));
-        }
-        if name == "no-change-sync" {
-            expected.push(("D3", "skip"));
-        }
-        if name == "no-diagnostics" {
-            expected.push(("D5", "not-exercised"));
-        }
-        passes_except(&r, &expected);
-        assert_eq!(r.status, 0, "{name}\n{}", r.stdout);
+fn lawful_variation_fails_nothing(name: &str) {
+    let r = if name == "slow-large-document" {
+        run(&["--fault", name], &["--timeout", "1", "--startup-timeout", "10", "--large-document-mib", "2"])
+    } else {
+        fault(name)
+    };
+    if name == "wrong-params-other-code" {
+        expect(&r, "R2", "pass");
+        assert!(r.stdout.contains("not InvalidParams (which is preferred)"), "{}", r.stdout);
     }
+    if name == "shutdown-exception" {
+        assert!(
+            r.stdout.contains("shutdown returned error -32603 (exception during shutdown), which LSP allows"),
+            "{}",
+            r.stdout
+        );
+    }
+    if name == "capability-other-error" {
+        assert!(r.stdout.contains("-32803 (RequestFailed) for textDocument/documentColor"), "{}", r.stdout);
+    }
+    if name == "slow-large-document" {
+        expect(&r, "R3", "pass");
+        assert!(r.server_stderr.contains("slow-large-document sleeping"), "{}", r.server_stderr);
+        assert!(r.stdout.contains("following didOpen of a 2 MiB document"), "{}", r.stdout);
+    }
+    // With no versioned publish for the opened document, D2 has nothing
+    // to judge and is not exercised instead of passing. A server that
+    // takes no changes gives D3 none to judge, so it skips.
+    let mut expected: Vec<(&str, &str)> = Vec::new();
+    if matches!(name, "no-diagnostics" | "unversioned-diagnostics") {
+        expected.push(("D2", "not-exercised"));
+    }
+    if name == "no-change-sync" {
+        expected.push(("D3", "skip"));
+    }
+    if name == "no-diagnostics" {
+        expected.push(("D5", "not-exercised"));
+    }
+    passes_except(&r, &expected);
+    assert_eq!(r.status, 0, "{name}\n{}", r.stdout);
+}
+
+test_each! { lawful_variation_fails_nothing:
+    lawful_extension_header("extension-header");
+    lawful_decimal_ids("decimal-ids");
+    lawful_long_header("long-header");
+    lawful_answers_reordered("answers-reordered");
+    lawful_slow_reads("slow-reads");
+    lawful_big_dollar_reply("big-dollar-reply");
+    lawful_newline_after_body("newline-after-body");
+    // A cancelled request may get a result, -32800 or another error.
+    lawful_defer_until_next("defer-until-next");
+    lawful_cancelled_other_error("cancelled-other-error");
+    lawful_utf8_encoding("utf8-encoding");
+    lawful_past_line_end("past-line-end");
+    lawful_grapheme_split("grapheme-split");
+    lawful_foreign_locations("foreign-locations");
+    lawful_positions_in_data("positions-in-data");
+    lawful_no_diagnostics("no-diagnostics");
+    lawful_unversioned_diagnostics("unversioned-diagnostics");
+    lawful_full_sync("full-sync");
+    lawful_stale_diagnostics("stale-diagnostics");
+    lawful_stale_unversioned_diagnostics("stale-unversioned-diagnostics");
+    lawful_no_change_sync("no-change-sync");
+    // Not a registration of the sync notifications D3 depends on.
+    lawful_register_other("register-other");
+    lawful_unopened_error("unopened-error");
+    lawful_closed_from_disk("closed-from-disk");
+    lawful_disk_diagnostics_after_close("disk-diagnostics-after-close");
+    lawful_empty_selection("empty-selection");
+    lawful_reuse_answered_request_id("reuse-answered-request-id");
+    lawful_await_progress_answer("await-progress-answer");
+    lawful_wrong_params_other_code("wrong-params-other-code");
+    lawful_trailing_fragment("trailing-fragment");
+    lawful_silent_on_bad_json("silent-on-bad-json");
+    lawful_bad_json_reply_at_shutdown("bad-json-reply-at-shutdown");
+    lawful_slow_large_document("slow-large-document");
+    lawful_capability_other_error("capability-other-error");
+    lawful_echo_positions("echo-positions");
+    lawful_extra_properties("extra-properties");
+    lawful_custom_folding_range_kind("custom-folding-range-kind");
+    lawful_unknown_kinds_and_tags("unknown-kinds-and-tags");
+    lawful_shutdown_exception("shutdown-exception");
 }
 
 #[test]
@@ -922,7 +931,7 @@ fn a_frame_skipped_before_a_request_was_sent_doesnt_excuse_its_missing_reply() {
     // that goes unanswered was sent.
     let r = run(
         &["--fault", "big-frame-before-unknown-reply", "--fault", "ignore-dollar-request"],
-        &["--max-frame-mib", "1"],
+        &["--max-frame-mib", "1", "--only", "J4"],
     );
     expect(&r, "J4", "fail");
 }
@@ -932,7 +941,7 @@ fn a_frame_unfinished_while_lspcheck_waited_makes_its_absence_inconclusive() {
     // A frame begun just before the shutdown reply swallows it, and is only
     // found to be cut short when the stream ends, after lspcheck stopped
     // waiting. The reply may have been in it, so L4 can't fail.
-    let r = fault("inflated-before-shutdown");
+    let r = run(&["--fault", "inflated-before-shutdown"], &["--timeout", "2"]);
     expect(&r, "F1", "fail");
     for (id, v) in &r.verdicts {
         if id != "F1" {
@@ -1047,50 +1056,49 @@ fn a_frame_cut_short_by_stopping_a_leftover_doesnt_fail_f1() {
     }
 }
 
-#[test]
-fn verdicts_reached_before_a_frame_was_found_cut_short_are_inconclusive() {
-    // Each fault starts a frame that never ends, inside the window these
-    // checks judge, while they are still judged as passing or not exercised.
-    // The frame is found cut short only when the stream ends; it may have
-    // held what they look for.
-    // F1 fails where the server itself ends a stream inside the frame, and
-    // is inconclusive where every such stream ends because lspcheck stops it.
-    for (f, ids, f1) in [
-        // The frame starts at shutdown, before the cancellation scenario's
-        // window ends; it may have held a second answer for C1.
-        ("inflated-before-shutdown", &["C1", "C2", "C3"][..], "fail"),
-        // The frame starts at the change, while document A is open.
-        ("inflated-on-change", &["D1", "D2", "D3", "D5", "D6"][..], "error"),
-        // The frame swallows the framing scenario's plain request, which
-        // would have left the variants not exercised.
-        ("inflated-on-first-probe", &["F3", "F4", "F5", "F6", "F7"][..], "error"),
-    ] {
-        let r = run(&["--fault", f], &["--timeout", "2"]);
-        for id in ids {
-            expect(&r, id, "error");
-        }
-        assert!(
-            r.stdout.contains("inconclusive, because some of the server's frames couldn't be read"),
-            "{f}\n{}",
-            r.stdout
-        );
-        expect(&r, "F1", f1);
-        for (id, v) in &r.verdicts {
-            if id != "F1" {
-                assert_ne!(v, "fail", "{f}: {id}\n{}", r.stdout);
-            }
+/// The fault `f` starts a frame that never ends, inside the window the checks
+/// `ids` judge, while they are still judged as passing or not exercised. The
+/// frame is found cut short only when the stream ends; it may have held what
+/// they look for.
+/// F1 fails where the server itself ends a stream inside the frame, and is
+/// inconclusive where every such stream ends because lspcheck stops it.
+fn verdicts_before_a_cut_short_frame_are_inconclusive(f: &str, ids: &[&str], f1: &str) {
+    let r = run(&["--fault", f], &["--timeout", "2"]);
+    for id in ids {
+        expect(&r, id, "error");
+    }
+    assert!(
+        r.stdout.contains("inconclusive, because some of the server's frames couldn't be read"),
+        "{f}\n{}",
+        r.stdout
+    );
+    expect(&r, "F1", f1);
+    for (id, v) in &r.verdicts {
+        if id != "F1" {
+            assert_ne!(v, "fail", "{f}: {id}\n{}", r.stdout);
         }
     }
+}
+
+test_each! { verdicts_before_a_cut_short_frame_are_inconclusive:
+    // The frame starts at shutdown, before the cancellation scenario's window
+    // ends; it may have held a second answer for C1.
+    cancellation_verdicts_before_a_cut_short_frame("inflated-before-shutdown", &["C1", "C2", "C3"], "fail");
+    // The frame starts at the change, while document A is open.
+    document_verdicts_before_a_cut_short_frame("inflated-on-change", &["D1", "D2", "D3", "D5", "D6"], "error");
+    // The frame swallows the framing scenario's plain request, which would
+    // have left the variants not exercised.
+    framing_verdicts_before_a_cut_short_frame("inflated-on-first-probe", &["F3", "F4", "F5", "F6", "F7"], "error");
 }
 
 #[test]
 fn a_reply_skipped_while_lspcheck_waited_makes_its_absence_inconclusive() {
     // The $/ request's reply is over the inspection limit, so lspcheck never
     // sees it: J4 can't say it went unanswered. Within the limit it passes.
-    let r = run(&["--fault", "big-dollar-reply"], &["--max-frame-mib", "1"]);
+    let r = run(&["--fault", "big-dollar-reply"], &["--max-frame-mib", "1", "--only", "J4"]);
     expect(&r, "J4", "error");
     assert!(r.stdout.contains("inconclusive"), "{}", r.stdout);
-    expect(&fault("big-dollar-reply"), "J4", "pass");
+    expect(&run(&["--fault", "big-dollar-reply"], &["--only", "J4"]), "J4", "pass");
 }
 
 #[test]
@@ -1123,12 +1131,20 @@ fn a_content_length_counted_in_characters_fails_f2() {
     // The frame can't be read either, so F1 fails too.
     only_fails_unread_with(&r, &["F1", "F2"], &["J1", "J2", "J3", "J5", "J7", "K2", "R4"]);
     assert!(r.stdout.contains("counts characters, but"), "{}", r.stdout);
-    // Also with whitespace after the JSON, or an extension header before the next frame's Content-Length.
-    for other in ["newline-after-body", "extension-header", "long-header"] {
-        let r = run(&["--fault", "char-length", "--fault", other], &[]);
-        expect(&r, "F2", "fail");
-        assert!(r.stdout.contains("counts characters, but"), "{other}\n{}", r.stdout);
-    }
+}
+
+/// Also with whitespace after the JSON, or an extension header before the next
+/// frame's Content-Length.
+fn a_character_count_beside_another_fault_fails_f2(other: &str) {
+    let r = run(&["--fault", "char-length", "--fault", other], &[]);
+    expect(&r, "F2", "fail");
+    assert!(r.stdout.contains("counts characters, but"), "{other}\n{}", r.stdout);
+}
+
+test_each! { a_character_count_beside_another_fault_fails_f2:
+    a_character_count_with_a_newline_after_the_body_fails_f2("newline-after-body");
+    a_character_count_with_an_extension_header_fails_f2("extension-header");
+    a_character_count_with_a_long_header_fails_f2("long-header");
 }
 
 #[test]
@@ -1260,7 +1276,7 @@ fn rejecting_a_client_content_type_fails_f6_and_f7() {
 fn variants_after_the_server_stops_answering_are_inconclusive() {
     // The server exits at F6; F7, sent to the same server after it, can't be
     // judged. F3 to F5 have a server of their own and are still decided.
-    let r = fault("exit-on-content-type");
+    let r = run(&["--fault", "exit-on-content-type"], &["--only", "F3,F4,F5,F6,F7"]);
     for id in ["F4", "F3", "F5"] {
         expect(&r, id, "pass");
     }
@@ -1280,7 +1296,7 @@ fn exiting_on_the_legacy_charset_fails_only_f7() {
 
 #[test]
 fn framing_variants_are_not_exercised_when_plain_requests_go_unanswered() {
-    let r = run(&["--fault", "ignore-unknown-requests"], &["--timeout", "2"]);
+    let r = run(&["--fault", "ignore-unknown-requests"], &["--timeout", "2", "--only", "J4,F3,F4,F5,F6,F7"]);
     expect(&r, "J4", "fail");
     for id in ["F3", "F4", "F5", "F6", "F7"] {
         expect(&r, id, "not-exercised");
@@ -1319,14 +1335,15 @@ fn output_skipped_after_a_missed_answer_doesnt_excuse_it() {
     // stopped waiting, so it can't have held the answer.
     let r = run(
         &["--fault", "ignore-pre-init-requests", "--fault", "big-frame"],
-        &["--timeout", "2", "--max-frame-mib", "1"],
+        &["--timeout", "2", "--max-frame-mib", "1", "--only", "L1"],
     );
     expect(&r, "L1", "fail");
 }
 
 #[test]
 fn strict_turns_should_failures_into_status_1() {
-    assert_eq!(run(&["--fault", "no-pre-init-error"], &["--strict"]).status, 1);
+    // L4 passes beside the failure.
+    assert_eq!(run(&["--fault", "no-pre-init-error"], &["--strict", "--only", "L1,L4"]).status, 1);
 }
 
 #[test]
@@ -1856,7 +1873,7 @@ fn a_server_waiting_on_its_own_request_after_exit_is_answered() {
     // The stand-in reads `exit` but handles it only once its progress request
     // is answered, as gopls does. lspcheck sends `exit` right after
     // `initialized`, so it must answer while waiting for the exit.
-    let r = fault("await-progress-answer");
+    let r = run(&["--fault", "await-progress-answer"], &["--only", "L6,L7"]);
     expect(&r, "L6", "pass");
     expect(&r, "L7", "pass");
 }
@@ -1865,11 +1882,11 @@ fn a_server_waiting_on_its_own_request_after_exit_is_answered() {
 fn a_server_still_running_after_exit_is_inconclusive_when_frames_were_missed() {
     // A frame lspcheck couldn't read may have been a request the server is
     // still waiting on, so its not exiting can't be blamed on it.
-    let r = run(&["--fault", "ignore-exit", "--fault", "bad-bodies"], &[]);
+    let r = run(&["--fault", "ignore-exit", "--fault", "bad-bodies"], &["--only", "L6,L7"]);
     expect(&r, "L6", "error");
     expect(&r, "L7", "error");
     assert!(r.stdout.contains("so it may be waiting on lspcheck"), "{}", r.stdout);
-    let r = fault("ignore-exit");
+    let r = run(&["--fault", "ignore-exit"], &["--only", "L6,L7"]);
     expect(&r, "L6", "fail");
     expect(&r, "L7", "fail");
 }
@@ -1970,7 +1987,7 @@ fn concurrent_requests_that_cant_be_written_in_time_are_an_error() {
     for extra in [&[][..], &["--fault", "slow-reads"][..]] {
         let mut args = vec!["--fault", "fill-stdin-on-initialized"];
         args.extend_from_slice(extra);
-        let r = run(&args, &["--timeout", "1"]);
+        let r = run(&args, &["--timeout", "1", "--only", "J6"]);
         expect(&r, "J6", "error");
         assert!(r.stdout.contains("couldn't send a request"), "{}", r.stdout);
     }
@@ -2130,7 +2147,7 @@ fn method_not_found_for_shutdown_fails_l4() {
 
 #[test]
 fn exiting_on_shutdown_fails_l4_and_skips_l6() {
-    let r = fault("exit-on-shutdown");
+    let r = run(&["--fault", "exit-on-shutdown"], &["--only", "L4,L5,L6"]);
     expect(&r, "L4", "fail");
     expect(&r, "L5", "not-exercised");
     expect(&r, "L6", "not-exercised");
@@ -2184,8 +2201,12 @@ fn ignoring_exit_fails_l6_and_l7() {
     if cfg!(unix) {
         expect(&r, "L9", "pass");
     }
-    // Ignoring the end of input too, lspcheck had to stop it in every
-    // scenario, so cleanup is untested rather than passed.
+}
+
+#[test]
+fn ignoring_exit_and_the_end_of_input_leaves_l9_not_exercised() {
+    // lspcheck had to stop it in every scenario, so cleanup is untested rather
+    // than passed.
     let r = run(&["--fault", "ignore-exit", "--fault", "ignore-eof"], &[]);
     expect(&r, "L8", "fail");
     if cfg!(unix) {
@@ -2237,8 +2258,6 @@ fn a_cancelled_request_still_gets_exactly_one_response() {
     let r = fault("cancelled-reply-twice");
     only_fails(&r, &["C1", "J2"]);
     assert!(r.stdout.contains("answered twice"), "{}", r.stdout);
-    // A result, -32800, or another error is lawful for what it contains.
-    only_fails(&fault("defer-until-next"), &[]);
 }
 
 #[test]
@@ -2363,7 +2382,7 @@ fn cancelling_an_unknown_or_finished_request_produces_nothing() {
     assert!(r.stdout.contains("for an id never sent"), "{}", r.stdout);
     // A server that stops answering might still send a reply to a cancel
     // later, so C3 can't be judged.
-    let r = run(&["--fault", "defer-until-next", "--fault", "stop-after-unknown-cancel"], &[]);
+    let r = run(&["--fault", "defer-until-next", "--fault", "stop-after-unknown-cancel"], &["--only", "C2,C3"]);
     expect(&r, "C2", "fail");
     expect(&r, "C3", "error");
     assert!(r.stdout.contains("stopped answering"), "{}", r.stdout);
@@ -2442,7 +2461,10 @@ fn replies_to_cancels_after_the_next_answer_still_count() {
 fn a_skipped_frame_makes_cancellation_passes_inconclusive() {
     // The oversized replies to the cancels are skipped, so lspcheck can't say
     // they weren't replies.
-    let r = run(&["--fault", "reply-to-cancel", "--fault", "big-cancel-replies"], &["--max-frame-mib", "1"]);
+    let r = run(
+        &["--fault", "reply-to-cancel", "--fault", "big-cancel-replies"],
+        &["--max-frame-mib", "1", "--only", "C1,C2,C3"],
+    );
     for id in ["C1", "C2", "C3"] {
         expect(&r, id, "error");
     }
@@ -2459,6 +2481,10 @@ fn c3_counts_only_id_less_replies_read_after_the_first_cancel() {
     // notification, which J3 judges across the scenarios with well-formed
     // input.
     expect(&r, "J3", "fail");
+}
+
+#[test]
+fn a_reply_to_initialized_read_after_the_first_cancel_leaves_c3_inconclusive() {
     let r = fault("initialized-reply-after-cancel");
     expect(&r, "C3", "error");
     expect(&r, "J3", "fail");
@@ -2470,7 +2496,7 @@ fn c3_counts_only_id_less_replies_read_after_the_first_cancel() {
         r.stdout
     );
     // A malformed answer to shutdown still carries shutdown's id.
-    expect(&fault("shutdown-no-jsonrpc"), "C3", "pass");
+    expect(&run(&["--fault", "shutdown-no-jsonrpc"], &["--only", "C3"]), "C3", "pass");
 }
 
 #[test]
@@ -2499,7 +2525,10 @@ fn c3_counts_only_a_method_not_found_naming_the_cancel() {
 fn a_frame_skipped_during_c1_leaves_c2_judged() {
     // The oversized log comes right after the cancelled request's answer, so
     // it is read before C2's cancels and can't be a reply to them.
-    let r = run(&["--fault", "defer-until-next", "--fault", "big-frame-on-cancel"], &["--max-frame-mib", "1"]);
+    let r = run(
+        &["--fault", "defer-until-next", "--fault", "big-frame-on-cancel"],
+        &["--max-frame-mib", "1", "--only", "C1,C2,C3"],
+    );
     expect(&r, "C1", "error");
     expect(&r, "C2", "pass");
     expect(&r, "C3", "error");
@@ -2507,8 +2536,10 @@ fn a_frame_skipped_during_c1_leaves_c2_judged() {
 
 #[test]
 fn a_frame_skipped_before_the_cancelled_request_doesnt_excuse_its_absence() {
-    let r =
-        run(&["--fault", "big-frame", "--fault", "cancelled-no-reply"], &["--max-frame-mib", "1", "--timeout", "3"]);
+    let r = run(
+        &["--fault", "big-frame", "--fault", "cancelled-no-reply"],
+        &["--max-frame-mib", "1", "--timeout", "3", "--only", "C1"],
+    );
     expect(&r, "C1", "fail");
 }
 
@@ -2519,7 +2550,7 @@ fn a_frame_skipped_after_a_cancelled_request_went_unanswered_leaves_c1_inconclus
     // could have been one.
     let r = run(
         &["--fault", "cancelled-no-reply", "--fault", "big-frame-after-drop"],
-        &["--max-frame-mib", "1", "--timeout", "3"],
+        &["--max-frame-mib", "1", "--timeout", "3", "--only", "C1,C2"],
     );
     expect(&r, "C1", "error");
     // It is read before C2's cancels, so C2 is still judged.
@@ -2811,16 +2842,6 @@ fn a_dynamic_registration_of_the_sync_notifications_errors_d3() {
 }
 
 #[test]
-fn a_registration_of_another_method_does_not_error_d3() {
-    // A `client/registerCapability` for a method D3 doesn't depend on is
-    // not a dynamic registration of the sync notifications: D3 proceeds
-    // normally and passes.
-    let r = fault("register-other");
-    only_fails(&r, &[]);
-    assert_eq!(r.status, 0, "{}", r.stdout);
-}
-
-#[test]
 fn code_point_positions_after_a_correct_change_are_a_counting_fault() {
     // The stand-in applies the change correctly but counts positions in code
     // points from the change on. The pre-change positions are correct (so
@@ -2913,18 +2934,18 @@ fn a_diagnostics_version_beyond_the_document_fails_d2() {
 #[test]
 fn diagnostics_without_a_version_leave_d2_not_exercised() {
     // No version at all is lawful, and gives D2 nothing to judge.
-    let r = fault("unversioned-diagnostics");
+    let r = run(&["--fault", "unversioned-diagnostics"], &["--only", "D2"]);
     expect(&r, "D2", "not-exercised");
     assert!(r.stdout.contains("3 without a version, which is lawful"), "{}", r.stdout);
     // Nor is there anything when the server never publishes.
-    expect(&fault("no-diagnostics"), "D2", "not-exercised");
+    expect(&run(&["--fault", "no-diagnostics"], &["--only", "D2"]), "D2", "not-exercised");
 }
 
 #[test]
 fn a_version_for_a_uri_lspcheck_never_opened_isnt_judged() {
     // The foreign publish carries a version lspcheck never sent (999); it
     // names no document lspcheck opened, so D2 passes on the opened one.
-    let r = fault("foreign-locations");
+    let r = run(&["--fault", "foreign-locations"], &["--only", "D2"]);
     expect(&r, "D2", "pass");
     assert!(
         r.stdout.contains("versioned diagnostics notification(s) named a version lspcheck had sent"),
@@ -3229,7 +3250,7 @@ fn replay_of_end_of_input_closes_stdin_at_the_recorded_point() {
 
 #[test]
 fn replay_summary_lists_every_request_in_the_framing_recording() {
-    let (r, transcripts, _keep) = run_with_transcripts(&[], &[]);
+    let (r, transcripts, _keep) = run_with_transcripts(&[], &["--only", "F4"]);
     assert_eq!(r.status, 0, "{}", r.stdout);
     let recording = transcripts.join("framing.jsonl");
     let expected = recorded_request_count(&recording);
@@ -3245,7 +3266,7 @@ fn replay_summary_lists_every_request_in_the_framing_recording() {
 
 #[test]
 fn replay_of_a_transcript_without_a_workspace_notes_it() {
-    let (r, t, _keep) = run_with_transcripts(&[], &[]);
+    let (r, t, _keep) = run_with_transcripts(&[], &["--only", "L6"]);
     assert_eq!(r.status, 0, "{}", r.stdout);
     // An older transcript: the same bytes, minus the workspace line.
     let input = t.join("lifecycle.jsonl");
@@ -3357,7 +3378,7 @@ fn a_server_that_needs_a_workspace_file_passes_with_a_fixture_and_replays() {
 
 #[test]
 fn a_server_that_needs_settings_fails_without_them_and_passes_and_replays_with_them() {
-    let r = fault("needs-configuration");
+    let r = run(&["--fault", "needs-configuration"], &["--only", "J4"]);
     expect(&r, "J4", "fail");
     assert_eq!(r.status, 1, "{}", r.stdout);
     assert!(r.stdout.contains("isn't configured"), "{}", r.stdout);

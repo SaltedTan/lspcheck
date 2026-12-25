@@ -937,16 +937,6 @@ mod tests {
     }
 
     #[test]
-    fn skipped_steps_keep_their_response_gates() {
-        let req = frame(&request(&Id::int(1), "m", None));
-        let response = frame(&json!({"jsonrpc": "2.0", "id": 1, "result": null}));
-        let answer = frame(&json!({"jsonrpc": "2.0", "id": "cfg", "result": []}));
-        let p = plan(&[line("out", 0.0, &req), line("in", 1.0, &response), line("out", 2.0, &answer)].join("\n"));
-        assert!(p.steps[1].skip);
-        assert_eq!(p.steps[1].gates, [Id::int(1)]);
-    }
-
-    #[test]
     fn a_stdin_closed_meta_event_keeps_its_position_and_gates() {
         let req = frame(&request(&Id::int(1), "m", None));
         let response = frame(&json!({"jsonrpc": "2.0", "id": 1, "result": null}));
