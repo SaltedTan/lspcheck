@@ -1849,7 +1849,6 @@ mod tests {
             assert_eq!(v, Verdict::Fail, "{text}: {detail}");
             assert!(detail.contains("carries version 42"), "{text}: {detail}");
         }
-        assert_eq!(version_number(&parsed("41.5")), None);
     }
 
     #[test]

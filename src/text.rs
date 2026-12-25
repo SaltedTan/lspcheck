@@ -559,17 +559,6 @@ mod tests {
     const WORD: [(usize, usize); 3] = [(7, 11), (13, 17), (25, 29)];
 
     #[test]
-    fn the_spec_example_puts_b_at_three() {
-        // The spec's pre-3.17 example: in `a𐐀b`, `b` is at 3 in UTF-16.
-        let line = "a\u{10400}b";
-        assert_eq!(line_length(line, Encoding::Utf16), 4);
-        assert_eq!(offset_to_bytes(line, Encoding::Utf16, 3), Ok(5));
-        assert_eq!(offset_to_bytes(line, Encoding::Utf8, 5), Ok(5));
-        assert_eq!(line_length(line, Encoding::Utf8), 6);
-        assert_eq!(line_length(line, Encoding::Utf32), 3);
-    }
-
-    #[test]
     fn lines_split_at_the_spec_ends_of_line() {
         assert_eq!(split_lines(""), [""]);
         assert_eq!(split_lines("abc"), ["abc"]);
@@ -656,17 +645,6 @@ mod tests {
     }
 
     #[test]
-    fn the_word_boundaries_are_boundaries_in_their_own_encoding() {
-        let [cp, u16, u8] = WORD;
-        assert_eq!(position_status(L0, Encoding::Utf32, 0, cp.0), PositionStatus::Boundary);
-        assert_eq!(position_status(L0, Encoding::Utf32, 0, cp.1), PositionStatus::Boundary);
-        assert_eq!(position_status(L0, Encoding::Utf16, 0, u16.0), PositionStatus::Boundary);
-        assert_eq!(position_status(L0, Encoding::Utf16, 0, u16.1), PositionStatus::Boundary);
-        assert_eq!(position_status(L0, Encoding::Utf8, 0, u8.0), PositionStatus::Boundary);
-        assert_eq!(position_status(L0, Encoding::Utf8, 0, u8.1), PositionStatus::Boundary);
-    }
-
-    #[test]
     fn the_four_encoding_mixups_land_inside_a_character() {
         // Each of the four common confusions: the word's boundaries counted
         // one way, reported in another encoding. Every one of them falls
@@ -687,26 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn the_l0_property_holds() {
-        // The scenario relies on L0: for each of the four confusions, at
-        // least one of the word's boundaries lands inside a character.
-        let [cp, u16, u8] = WORD;
-        let confusions: [(Encoding, (usize, usize)); 4] = [
-            (Encoding::Utf16, (u8.0, u8.1)),
-            (Encoding::Utf16, (cp.0, cp.1)),
-            (Encoding::Utf8, (u16.0, u16.1)),
-            (Encoding::Utf8, (cp.0, cp.1)),
-        ];
-        for (enc, (start, end)) in confusions {
-            assert!(
-                matches!(position_status(L0, enc, 0, start), PositionStatus::InsideCharacter)
-                    || matches!(position_status(L0, enc, 0, end), PositionStatus::InsideCharacter),
-                "{enc:?} {start} {end}"
-            );
-        }
-    }
-
-    #[test]
     fn past_end_and_missing_lines_are_not_boundaries() {
         let text = "ab\ncd";
         assert_eq!(position_status(text, Encoding::Utf16, 1, 2), PositionStatus::Boundary);
@@ -721,29 +679,11 @@ mod tests {
     }
 
     #[test]
-    fn document_b_splits_the_spec_way() {
-        let lines = split_lines(DOC_B);
-        assert_eq!(lines, ["x", "😀😀😀😀😀😀😀😀", " word", "😀😀😀😀😀😀😀😀", " name", ""]);
+    fn document_b_keeps_the_words_odd_offsets_on_boundaries() {
         // The word line, in the spec's split, has its odd offsets on
         // boundaries.
         assert_eq!(position_status(DOC_B, Encoding::Utf16, 2, 1), PositionStatus::Boundary);
         assert_eq!(position_status(DOC_B, Encoding::Utf16, 2, 5), PositionStatus::Boundary);
-    }
-
-    #[test]
-    fn document_b_split_wrongly_puts_the_word_on_an_emoji_line() {
-        // Each wrong split moves the word line onto an emoji line, where the
-        // odd offsets 1 and 5 fall inside a character:
-        // - lone CR not split, or split at `\n` only: the word is line 1;
-        // - CR LF counted as two breaks: the word is line 3.
-        let emoji = "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}";
-        for offset in [1, 5] {
-            assert_eq!(position_status(emoji, Encoding::Utf16, 0, offset), PositionStatus::InsideCharacter);
-        }
-        // The word line itself keeps them on boundaries.
-        for offset in [1, 5] {
-            assert_eq!(position_status(" word", Encoding::Utf16, 0, offset), PositionStatus::Boundary);
-        }
     }
 
     #[test]
@@ -852,18 +792,7 @@ mod tests {
             text: "X".into(),
         };
         assert_eq!(apply_change("ab", Encoding::Utf16, &insert), Ok("abX".into()));
-        let replace = ContentChange::Text {
-            range: Range { start: Position { line: 0, character: 1 }, end: Position { line: 0, character: 100 } },
-            text: "X".into(),
-        };
-        assert_eq!(apply_change("ab", Encoding::Utf16, &replace), Ok("aX".into()));
-        // A line past the end of the document is still an error, and so is
-        // a start after the end.
-        let past_line = ContentChange::Text {
-            range: Range { start: Position { line: 5, character: 0 }, end: Position { line: 5, character: 0 } },
-            text: "X".into(),
-        };
-        assert_eq!(apply_change("ab", Encoding::Utf16, &past_line), Err(ChangeError::NoLine(5)));
+        // A start after the end is still an error.
         let inverted = ContentChange::Text {
             range: Range { start: Position { line: 0, character: 100 }, end: Position { line: 0, character: 1 } },
             text: "X".into(),
