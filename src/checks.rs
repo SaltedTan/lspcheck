@@ -9548,7 +9548,16 @@ while header := sys.stdin.buffer.readline():
         ctx.s.drain(Instant::now() + Duration::from_secs(5)).await;
         assert!(ctx.s.stdout_closed());
         assert!(ctx.s.is_alive());
-        let error = ctx.s.notify("textDocument/didChange", Some(json!({}))).await.unwrap_err();
+        // A process another test is starting right now holds a copy of the
+        // pipe's read end until it runs its program; until then writes succeed.
+        let limit = Instant::now() + Duration::from_secs(30);
+        let error = loop {
+            match ctx.s.notify("textDocument/didChange", Some(json!({}))).await {
+                Err(error) => break error,
+                Ok(()) => assert!(Instant::now() < limit, "the server's stdin stayed open"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
         assert!(matches!(lost_after_write(&mut ctx, "didChange", &error).await,
             Lost::Gone(why) if why == "the server closed its output"));
         assert!(ctx.s.is_alive());
