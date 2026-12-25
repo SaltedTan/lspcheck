@@ -1342,7 +1342,8 @@ fn output_skipped_after_a_missed_answer_doesnt_excuse_it() {
 
 #[test]
 fn strict_turns_should_failures_into_status_1() {
-    assert_eq!(run(&["--fault", "no-pre-init-error"], &["--strict", "--only", "L1"]).status, 1);
+    // L4 passes beside the failure.
+    assert_eq!(run(&["--fault", "no-pre-init-error"], &["--strict", "--only", "L1,L4"]).status, 1);
 }
 
 #[test]
