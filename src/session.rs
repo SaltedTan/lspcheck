@@ -299,8 +299,9 @@ struct Evidence {
     last_read: Option<Duration>,
     /// When the first readable frame with non-ASCII text in its body arrived.
     non_ascii: Option<Duration>,
-    /// When lspcheck began signalling processes that may hold stdout: an
-    /// end of the stream seen from then on may be lspcheck's doing.
+    /// When lspcheck began stopping processes that may hold stdout, by
+    /// closing a running server's stdin or by a signal: an end of the stream
+    /// seen from then on may be lspcheck's doing.
     signalled: Option<Duration>,
     /// A frame the stream was seen to end inside after lspcheck began
     /// signalling: when, and how much of it came. Too long a Content-Length
@@ -1497,8 +1498,8 @@ impl Session {
         }
     }
 
-    /// Records that lspcheck is about to signal processes that may hold
-    /// stdout, unless it already has.
+    /// Records that lspcheck is about to stop processes that may hold stdout,
+    /// unless it already has.
     fn signalling(&self) {
         let at = self.start.elapsed();
         self.evidence.lock().expect("evidence lock").signalled.get_or_insert(at);
