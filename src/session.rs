@@ -472,6 +472,9 @@ impl Drop for Registration {
 
 /// A running server.
 pub struct Session {
+    /// Lets a test hold [`Session::finish`] just after it closes stdin.
+    #[cfg(test)]
+    after_stdin_close: Option<fn(i32)>,
     child: Child,
     pid: i32,
     stdin: Option<ChildStdin>,
@@ -592,6 +595,8 @@ impl Session {
         });
 
         Ok(Session {
+            #[cfg(test)]
+            after_stdin_close: None,
             stdin: child.stdin.take(),
             child,
             pid,
@@ -1509,12 +1514,19 @@ impl Session {
     /// Ends the session: stops the server if it is still running, waits up to
     /// `grace` for its descendants to exit, records any still alive, and stops them.
     pub async fn finish(mut self, grace: Duration) -> Finish {
-        self.stdin = None;
-        let mut killed = false;
-        if self.is_alive() {
-            killed = true;
+        // Closing stdin can already make a running server exit in the middle of
+        // a frame, so lspcheck is stopping it from here on, not from the signal.
+        let killed = self.is_alive();
+        if killed {
             self.note(STOPPING_NOTE);
             self.signalling();
+        }
+        self.stdin = None;
+        #[cfg(test)]
+        if let Some(pause) = self.after_stdin_close {
+            pause(self.pid);
+        }
+        if killed {
             #[cfg(unix)]
             {
                 self.group.signal(nix::sys::signal::Signal::SIGTERM);
@@ -2211,10 +2223,41 @@ mod tests {
         s.finish(Duration::from_millis(200)).await;
     }
 
+    /// Waits for the process to exit, without reaping it.
+    #[cfg(target_os = "linux")]
+    fn wait_for_exit(pid: i32) {
+        use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
+        let pid = nix::unistd::Pid::from_raw(pid);
+        let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT | WaitPidFlag::WNOHANG;
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        while waitid(Id::Pid(pid), flags).unwrap() == WaitStatus::StillAlive {
+            assert!(std::time::Instant::now() < limit, "the process didn't exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_frame_cut_short_when_lspcheck_closes_stdin_isnt_the_servers_problem() {
+        // The server starts a frame, then exits at the end of its input, before
+        // lspcheck, descheduled after closing stdin, can signal it.
+        let script = r"printf 'Content-Length: 100\r\n\r\n{'; read line; exit 0";
+        let cmd = ServerCommand::new(&["sh".into(), "-c".into(), script.into()]);
+        let mut s = Session::start(&cmd, Options::default()).await.unwrap();
+        let limit = Instant::now() + Duration::from_secs(30);
+        while !s.transcript.lock().unwrap().iter().any(|e| matches!(e.kind, EventKind::Read(_))) {
+            assert!(Instant::now() < limit, "the frame never began");
+            sleep(Duration::from_millis(5)).await;
+        }
+        s.after_stdin_close = Some(wait_for_exit);
+        let finish = s.finish(Duration::from_millis(200)).await;
+        assert!(finish.problems.is_empty(), "{:?}", finish.problems);
+        assert!(finish.cut_short.is_some());
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "current_thread")]
     async fn an_exit_seen_only_after_the_deadline_is_not_credited() {
-        use nix::sys::wait::{Id, WaitPidFlag, WaitStatus, waitid};
         // Exits with status 1 once it has read a line.
         let cmd = ServerCommand::new(&["sh".into(), "-c".into(), "read line; exit 1".into()]);
         for busy in [true, false] {
@@ -2228,13 +2271,7 @@ mod tests {
                 // Wait for the exit without reaping it, so the session sees
                 // it only after the deadline, as if lspcheck had been
                 // preparing an answer while the deadline passed.
-                let pid = nix::unistd::Pid::from_raw(s.pid());
-                let flags = WaitPidFlag::WEXITED | WaitPidFlag::WNOWAIT | WaitPidFlag::WNOHANG;
-                let limit = std::time::Instant::now() + Duration::from_secs(30);
-                while waitid(Id::Pid(pid), flags).unwrap() == WaitStatus::StillAlive {
-                    assert!(std::time::Instant::now() < limit, "the script didn't exit");
-                    std::thread::sleep(Duration::from_millis(5));
-                }
+                wait_for_exit(s.pid());
             }
             let began = s.elapsed();
             let got = s.serve_after_exit(timeout).await;

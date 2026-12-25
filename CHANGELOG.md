@@ -15,6 +15,9 @@
 
 ### Fixed
 
+- F1 no longer fails a server for a frame cut short because lspcheck closed its input at the end of a session. When
+  lspcheck was slow to signal the server after closing its input, a server that exited at once was blamed for the
+  unfinished frame; that is now inconclusive (`error`), as it already was when the signal came first.
 - On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now removes the
   scenario's temporary workspace once the server's process group has been killed. A workspace recreated by `replay`
   still stays, as does a scenario's temporary workspace on Windows.
