@@ -427,11 +427,12 @@ still open (held by a process lspcheck couldn't stop) when lspcheck stops waitin
 server's processes. A header section the server follows with no body before ending stdout itself fails F1, but
 loses nothing a check looks for: a message would have been in the body.
 When lspcheck sees stdout end inside a frame (its header section or its body) only after it has begun stopping the
-server's processes, it may have cut that frame short itself, so F1 is `ERROR`, not `FAIL`. Stopping begins with closing
-the server's stdin at the end of a scenario, before any signal. What counts is when lspcheck saw the end. A server that
-closed stdout mid-frame and kept running still fails F1 if lspcheck saw the end before stopping it, and gets `ERROR` if
-lspcheck saw it only after, as when a process the server left behind still held stdout. A header section already
-malformed when the stream ended fails F1 either way.
+server's processes, it may have cut that frame short itself, so F1 is `ERROR`, not `FAIL`. Stopping a server that is
+still running at the end of a scenario begins with closing its stdin, before any signal. Closing stdin to test L8 isn't
+stopping it: a server that then exits in the middle of a frame fails F1. What counts is when lspcheck saw the end. A
+server that closed stdout mid-frame and kept running still fails F1 if lspcheck saw the end before stopping it, and gets
+`ERROR` if lspcheck saw it only after, as when a process the server left behind still held stdout. A header section
+already malformed when the stream ended fails F1 either way.
 
 ### Verdicts
 

@@ -304,7 +304,7 @@ struct Evidence {
     /// seen from then on may be lspcheck's doing.
     signalled: Option<Duration>,
     /// A frame the stream was seen to end inside after lspcheck began
-    /// signalling: when, and how much of it came. Too long a Content-Length
+    /// stopping the server: when, and how much of it came. Too long a Content-Length
     /// looks the same, so it is an inspection limit, not a problem.
     cut_short: Option<(Duration, String)>,
     /// Frames whose body isn't JSON: when, the Content-Length, and where the body starts.
@@ -1782,7 +1782,7 @@ async fn read_stdout(
         let _ = tx.send((at, Inbound::Stopped));
     };
     // Records a frame the stream ended inside as cut short, if the end was
-    // seen after lspcheck began signalling, whose signal may have stopped a
+    // seen after lspcheck began stopping the server, which may have ended a
     // process in the middle of writing it. Other checks see it as unread, as
     // they would a problem. A server that ended its stream itself but whose
     // end is seen only after that gets the same benefit of the doubt.
