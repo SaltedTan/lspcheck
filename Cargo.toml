@@ -43,6 +43,11 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
 ] }
 
+# The tests run the binaries hundreds of times, mostly waiting; optimised a little, a run
+# takes about a fifth of the CPU, so more of them fit side by side on a small CI runner.
+[profile.test]
+opt-level = 1
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
