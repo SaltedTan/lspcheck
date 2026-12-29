@@ -1,10 +1,13 @@
 // Copyright 2026 The lspcheck Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Compare saved verdicts by check ID. Never look up a check in this
-//! binary's catalogue or include free-form report data in diagnostics.
+//! Compare saved verdicts by check ID. Two full reports may predate this
+//! binary. Portable baselines require its version and catalogue.
 
+mod baseline;
 pub(crate) mod inputs;
+
+pub use baseline::Baseline;
 
 use crate::checks::{Basis, Verdict};
 use crate::metamodel;
@@ -54,7 +57,7 @@ struct Report {
     results: Vec<Object<Row>>,
 }
 
-#[derive(Deserialize, PartialEq)]
+#[derive(Deserialize, Serialize, PartialEq)]
 struct Host {
     os: String,
     arch: String,
@@ -71,14 +74,14 @@ struct Mutation {
     stopped: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Row {
     id: String,
     #[serde(deserialize_with = "label")]
     basis: Basis,
     #[serde(deserialize_with = "label")]
     verdict: Verdict,
-    #[serde(default, deserialize_with = "causes")]
+    #[serde(default, deserialize_with = "causes", skip_serializing_if = "Vec::is_empty")]
     causes: Vec<String>,
 }
 
@@ -164,6 +167,15 @@ impl Report {
             header.read(text, report.mutation.is_some())?;
         }
         Ok(report)
+    }
+
+    fn has_verdict(&self) -> bool {
+        self.rows().any(|row| matches!(row.verdict, Verdict::Pass | Verdict::Fail))
+    }
+
+    fn interrupted(&self) -> bool {
+        // cases_run counts starts. Even the final case can be interrupted.
+        self.mutation.as_ref().is_some_and(|Object(m)| m.cases_run < m.cases || m.stopped.is_some())
     }
 
     fn rows(&self) -> impl Iterator<Item = &Row> {
@@ -426,11 +438,13 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     }
 
     let mut warnings = Vec::new();
-    if baseline.server != current.server {
-        warnings.push(Warning::Server);
-    }
-    if baseline.profile != current.profile {
-        warnings.push(Warning::Profile);
+    if baseline.schema == SCHEMA {
+        if baseline.server != current.server {
+            warnings.push(Warning::Server);
+        }
+        if baseline.profile != current.profile {
+            warnings.push(Warning::Profile);
+        }
     }
     if baseline.host != current.host {
         warnings.push(Warning::Host);
@@ -441,13 +455,10 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
 
     let mut incomplete_runs = Vec::new();
     for (side, report) in [("baseline", baseline), ("current", current)] {
-        if !report.rows().any(|row| matches!(row.verdict, Verdict::Pass | Verdict::Fail)) {
+        if !report.has_verdict() {
             incomplete_runs.push(IncompleteRun { side, reason: Reason::NoVerdicts });
         }
-        // cases_run counts starts. Even the final case can be interrupted.
-        if let Some(Object(m)) = &report.mutation
-            && (m.cases_run < m.cases || m.stopped.is_some())
-        {
+        if report.interrupted() {
             incomplete_runs.push(IncompleteRun { side, reason: Reason::MutationStopped });
         }
     }
@@ -514,17 +525,20 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     })
 }
 
-/// Read both reports before emitting any comparison, even if only the last
-/// row is incompatible. Both may come from an older version.
-pub fn files(baseline: &Path, current: &Path, strict: bool) -> Result<Comparison, String> {
-    fn read(path: &Path) -> Result<Report, String> {
-        if !path.metadata().map_err(|e| e.to_string())?.is_file() {
-            return Err("expected a regular file".into());
-        }
-        Report::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+fn read(path: &Path) -> Result<String, String> {
+    if !path.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("expected a regular file".into());
     }
-    let baseline = read(baseline).map_err(|e| format!("baseline: {e}"))?;
-    let current = read(current).map_err(|e| format!("current: {e}"))?;
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+/// Read both inputs before emitting any comparison, even if only the last
+/// row is incompatible. Only the reference may be a portable baseline.
+pub fn files(baseline: &Path, current: &Path, strict: bool) -> Result<Comparison, String> {
+    let baseline = read(baseline).and_then(|s| baseline::reference(&s)).map_err(|e| format!("baseline: {e}"))?;
+    let current = read(current)
+        .and_then(|s| if baseline.schema == SCHEMA { Report::parse(&s) } else { baseline::full_report(&s) })
+        .map_err(|e| format!("current: {e}"))?;
     compare(&baseline, &current, strict)
 }
 

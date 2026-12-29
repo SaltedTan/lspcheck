@@ -4,6 +4,9 @@
 
 ### Added
 
+- [`lspcheck baseline`](docs/portable-baselines.md) saves a reviewed report's verdicts, failure causes
+  and run settings without commands, paths or diagnostics. Pass the new file to `compare` as the baseline
+  and keep the current report in full.
 - `lspcheck compare` catches new [failure causes](docs/regression-comparison.md#failure-causes)
   in checks that already failed. J2 distinguishes duplicate, early and unrequested replies,
   J5 records which JSON-RPC rules were broken, and K2 identifies the LSP method and message role.

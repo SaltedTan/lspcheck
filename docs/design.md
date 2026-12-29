@@ -29,6 +29,7 @@ v0.9.0 can [compare two saved reports](regression-comparison.md) for regressions
 and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
 On the development branch, J2, J5 and K2 record [failure causes](regression-comparison.md#failure-causes)
 so a known failure can no longer hide a newly observed kind of violation of the same check.
+The development build can also export and compare [portable baselines](portable-baselines.md).
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -849,8 +850,13 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [mutation reference](source-mutations.md#profile-schema) for validation.
 
 ## Report
-- [`lspcheck compare [OPTIONS] BASELINE.json CURRENT.json`](regression-comparison.md) reads two reports
-  offline before any server or runtime setup. [The comparator](../src/compare.rs) validates the recorded
+- [`lspcheck baseline REFERENCE.json --output BASELINE.json`](portable-baselines.md) projects a reviewed
+  report into `lspcheck-baseline-v1`. The [exporter](../src/compare/baseline.rs) checks the local version
+  and catalogue, validates the public settings and rejects errors and interrupted runs. It publishes a
+  complete file at a new path. The portable reader rejects unexpected fields even in nested objects.
+- [`lspcheck compare [OPTIONS] BASELINE.json CURRENT.json`](regression-comparison.md) reads a full report
+  or portable baseline and a full current report offline before any server or runtime setup.
+  [The comparator](../src/compare.rs) validates the recorded
   versions, check IDs, bases and mutation plans. It matches verdicts by ID and reports new failures,
   fixes and lost coverage in report order. Its exit status counts only new failures and blocks incomplete
   comparisons. The terminal, [`--json` and `--markdown`](regression-comparison.md#saving-a-comparison)

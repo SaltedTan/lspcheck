@@ -102,7 +102,20 @@ struct Cli {
 enum Cmd {
     /// List every check with its basis and specification section.
     List,
-    /// Compare two saved JSON reports for new failures and lost coverage.
+    /// Save a portable baseline from a reviewed JSON report.
+    ///
+    /// Keeps verdicts, public failure codes, host and run settings. Omits
+    /// the server command, profile path and diagnostics. Review the checks
+    /// and accepted failures before sharing. No server is started.
+    Baseline {
+        /// Full report saved with --json by this lspcheck version.
+        #[arg(value_name = "REFERENCE.json")]
+        reference: PathBuf,
+        /// Create a new baseline file. Existing paths are never overwritten.
+        #[arg(long, value_name = "PATH")]
+        output: PathBuf,
+    },
+    /// Compare a baseline with a JSON report for new failures and lost coverage.
     ///
     /// Use reports from the same lspcheck version. No server is started.
     /// Invalid or incompatible inputs exit 2. For comparable reports, a new
@@ -111,7 +124,7 @@ enum Cmd {
     /// For J2, J5 and K2, a new recorded cause counts as a new failure
     /// even when the check already failed in the baseline.
     Compare {
-        /// Reviewed report from an earlier run.
+        /// Reviewed full report or portable baseline made by this version.
         #[arg(value_name = "BASELINE.json")]
         baseline: PathBuf,
         /// Report from the run to check.
@@ -148,11 +161,18 @@ enum Cmd {
 
 // Publish only complete files. Never overwrite either input, even through
 // a hard link, or silently replace one output with the other.
-fn write_comparison(path: &Path, text: &str) -> std::io::Result<()> {
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(text.as_bytes())?;
     file.persist_noclobber(path)?;
     Ok(())
+}
+
+fn run_baseline(reference: &Path, output: &Path) -> Result<(), String> {
+    let baseline = compare::Baseline::from_file(reference)?;
+    let text = serde_json::to_string_pretty(&baseline).expect("baseline serializes");
+    write_new(output, &(text + "\n")).map_err(|e| format!("can't create --output file: {}", e.kind()))?;
+    writeln!(std::io::stdout().lock(), "{}", baseline.summary()).map_err(|e| format!("can't write the summary: {e}"))
 }
 
 fn run_comparison(
@@ -175,12 +195,11 @@ fn run_comparison(
         .map_err(|e| format!("can't write the comparison: {e}"))?;
     // tempfile errors can include the output directory and a random name.
     if let Some(path) = markdown {
-        write_comparison(path, &comparison.markdown())
-            .map_err(|e| format!("can't create --markdown file: {}", e.kind()))?;
+        write_new(path, &comparison.markdown()).map_err(|e| format!("can't create --markdown file: {}", e.kind()))?;
     }
     if let Some(path) = json {
         let text = serde_json::to_string_pretty(&comparison).expect("comparison serializes");
-        write_comparison(path, &(text + "\n")).map_err(|e| format!("can't create --json file: {}", e.kind()))?;
+        write_new(path, &(text + "\n")).map_err(|e| format!("can't create --json file: {}", e.kind()))?;
     }
     Ok(comparison.status)
 }
@@ -193,6 +212,13 @@ fn main() {
     if let Some(Cmd::List) = cli.command {
         for c in checks::CATALOGUE {
             println!("{:<3} {:<6} {}\n    {}", c.id, c.basis.label(), c.title, checks::spec_url(c));
+        }
+        return;
+    }
+    if let Some(Cmd::Baseline { reference, output }) = cli.command {
+        if let Err(e) = run_baseline(&reference, &output) {
+            let _ = writeln!(std::io::stderr().lock(), "lspcheck baseline: {e}");
+            std::process::exit(2);
         }
         return;
     }

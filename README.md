@@ -104,6 +104,16 @@ For example, a server that already sent duplicate replies can now fail CI for re
 client never sent. The v0.9.0 release compares verdicts only.
 Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
 
+To keep commands, paths and diagnostics out of a shared baseline, use the
+[development build](CONTRIBUTING.md#run-your-first-check) to save a
+[portable baseline](docs/portable-baselines.md). Review the check count and accepted failures before
+committing it. Keep the full reference report private. The v0.9.0 release requires two full reports.
+
+```sh
+lspcheck baseline reference.json --output baseline.json
+lspcheck compare --strict baseline.json current.json
+```
+
 Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing
 a change to the server. For example, a longer timeout may let a previously failing check pass.
 Warnings name the settings that changed and leave the exit status alone. Keep the profile and workspace
@@ -434,6 +444,7 @@ A server run returns one of three statuses.
 
 For [`compare`](docs/regression-comparison.md#exit-status), only new failures count. A lost or removed
 check also blocks CI, even if the current run reports fewer failures.
+[`baseline`](docs/portable-baselines.md) exits 0 when it saves the file and 2 on invalid input or a write error.
 
 Some servers refuse to initialize without project files or settings. lspcheck reports that as `ERROR`, with the
 server's message, rather than as a failure; a [profile](#profiles) can give the server what it needs.
