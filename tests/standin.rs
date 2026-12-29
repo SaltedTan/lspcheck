@@ -632,6 +632,7 @@ fn method_not_found_after_a_result_still_fails_k1() {
     // the same id came first; the duplicate itself is J2's.
     let r = fault("method-not-found-after-result");
     only_fails(&r, &["K1", "J2"]);
+    assert_eq!(result_row(&r, "K1")["causes"], serde_json::json!(["textDocument/documentColor"]));
     assert!(
         r.stdout.contains("MethodNotFound (-32601) for 1 advertised request(s): textDocument/documentColor"),
         "{}",
@@ -704,6 +705,7 @@ fn an_advertised_request_left_unanswered_leaves_k1_inconclusive() {
     // MethodNotFound nor anything else by the end of the session is ERROR.
     let r = fault("ignores-advertised");
     passes_except(&r, &[("K1", "error")]);
+    assert!(result_row(&r, "K1").get("methods").is_none());
     assert!(
         r.stdout
             .contains("no response to textDocument/documentColor by the end of the session, so K1 couldn't judge it"),
@@ -732,6 +734,7 @@ fn a_held_reply_that_arrives_at_shutdown_still_answers_k1() {
     // K1's only request, and the reply read during `leave` still counts.
     let r = run(&["--fault", "no-open-close", "--fault", "defer-until-next"], &["--only", "K1"]);
     expect(&r, "K1", "pass");
+    assert_eq!(result_row(&r, "K1")["methods"], serde_json::json!(["workspace/symbol"]));
     assert_eq!(r.status, 0, "{}", r.stdout);
 }
 
@@ -742,6 +745,13 @@ fn k1_counts_replies_read_only_after_shutdown_finishes() {
     {
         let (r, transcripts, _dir) = run_with_transcripts(&["--fault", fault], &["--only", "K1"]);
         expect(&r, "K1", verdict);
+        let row = result_row(&r, "K1");
+        assert!(row["methods"].as_array().unwrap().iter().any(|m| m == "textDocument/hover"));
+        if verdict == "fail" {
+            assert_eq!(row["causes"], serde_json::json!(["textDocument/hover"]));
+        } else {
+            assert!(row.get("causes").is_none());
+        }
         assert_eq!(r.status, status, "{}", r.stdout);
         let events: Vec<Value> = std::fs::read_to_string(transcripts.join("capabilities.jsonl"))
             .unwrap()
@@ -4147,10 +4157,18 @@ fn an_answer_withheld_while_shutting_down_changes_no_mutation_verdict() {
     );
 }
 
+fn result_row<'a>(r: &'a Run, id: &str) -> &'a Value {
+    r.report["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["id"] == id)
+        .unwrap_or_else(|| panic!("no {id}\n{}", r.stdout))
+}
+
 /// A check's detail in the JSON report.
 fn detail(r: &Run, id: &str) -> String {
-    let result = r.report["results"].as_array().unwrap().iter().find(|v| v["id"] == id);
-    result.unwrap_or_else(|| panic!("no {id}\n{}", r.stdout))["detail"].as_str().unwrap().to_owned()
+    result_row(r, id)["detail"].as_str().unwrap().to_owned()
 }
 
 /// The stand-in's mutation profile with `edits` made to its text.
@@ -4412,6 +4430,20 @@ fn method_not_found_for_an_advertised_request_about_a_mutated_document_fails_k1(
         "{k1}"
     );
     assert!(k1.contains("; PASS in the capabilities scenario: "), "{k1}");
+    // The detail names only three examples. Every failing method survives
+    // aggregation, including those seen only in later cases.
+    let row = result_row(&r, "K1");
+    assert_eq!(
+        row["causes"],
+        serde_json::json!([
+            "textDocument/documentHighlight",
+            "textDocument/documentSymbol",
+            "textDocument/foldingRange",
+            "textDocument/hover",
+            "textDocument/selectionRange"
+        ])
+    );
+    assert!(row["methods"].as_array().unwrap().iter().any(|m| m == "workspace/symbol"));
     // MethodNotFound is an answer: M2 counts it, and it fails nothing else.
     assert!(detail(&r, "M2").contains("errors by code: -32601 ×"), "{}", detail(&r, "M2"));
 }
@@ -5459,6 +5491,9 @@ fn k1_doesnt_judge_a_method_the_server_withdrew() {
     let r = with_profile(&["withdraw-folding"], &path);
     only_fails(&r, &[]);
     assert!(r.stdout.contains(FOLDING_EXCUSED), "{}", r.stdout);
+    let row = result_row(&r, "K1");
+    assert!(row.get("causes").is_none());
+    assert!(!row["methods"].as_array().unwrap().iter().any(|m| m == "textDocument/foldingRange"));
 }
 
 #[test]
@@ -5485,6 +5520,7 @@ fn k1_doesnt_judge_a_method_whose_withdrawal_may_be_in_a_skipped_frame() {
         &["--profile", path.to_str().unwrap(), "--only", "K1", "--max-frame-mib", "1"],
     );
     expect(&r, "K1", "not-exercised");
+    assert_eq!(result_row(&r, "K1")["methods"], serde_json::json!([]));
     let detail = detail(&r, "K1");
     assert!(
         detail.contains(
@@ -5846,6 +5882,125 @@ fn compare_checks_all_causes_even_when_the_first_was_known() {
     let (status, out, _) = compare_reports(&both.report, &one.report, &["--strict"]);
     assert_eq!(status, 0);
     assert_eq!(out, "1 known failure\n");
+}
+
+#[test]
+fn compare_k1_catches_another_broken_method_even_when_the_first_is_still_broken() {
+    let (path, _keep) = capabilities_profile(SNIPPETS);
+    let args = ["--only", "K1", "--profile", path.to_str().unwrap()];
+    let before = run(&["--fault", "advertises-unimplemented", "--fault", "snippet-completion"], &args);
+    let after = run(&["--fault", "advertises-unimplemented", "--fault", "snippet-completion-not-found"], &args);
+    for r in [&before, &after] {
+        expect(r, "K1", "fail");
+    }
+    let compact = serde_json::from_str(&portable(&before.report).0).unwrap();
+    for reference in [&before.report, &compact] {
+        let (status, out, err) = compare_reports(reference, &after.report, &[]);
+        assert_eq!(status, 1, "{out}\n{err}");
+        let change = compare_row(&out, "NEW");
+        assert!(change.contains("K1") && change.contains("new: textDocument/completion)"), "{out}");
+        assert!(!out.contains("documentColor"), "{out}");
+    }
+    // Three completion positions are one method. The reverse comparison introduces no new cause.
+    assert_eq!(
+        after.report["results"][0]["causes"],
+        serde_json::json!(["textDocument/completion", "textDocument/documentColor"])
+    );
+    let (status, out, _) = compare_reports(&after.report, &before.report, &["--strict"]);
+    assert_eq!(status, 0, "{out}");
+    assert_eq!(out, "1 known failure\n");
+}
+
+#[test]
+fn compare_k1_shows_changes_in_method_coverage_without_failing_the_job() {
+    let (path, _keep) = capabilities_profile(SNIPPETS);
+    let args = ["--only", "K1", "--profile", path.to_str().unwrap()];
+    let with = run(&["--fault", "snippet-completion"], &args);
+    let without = run(&[], &args);
+    for r in [&with, &without] {
+        expect(r, "K1", "pass");
+    }
+    for (prior, current, direction) in [(&with, &without, "lost"), (&without, &with, "gained")] {
+        let compact = serde_json::from_str(&portable(&prior.report).0).unwrap();
+        for reference in [&prior.report, &compact] {
+            let dir = tempfile::tempdir().unwrap();
+            let json = dir.path().join("comparison.json");
+            let md = dir.path().join("summary.md");
+            let (status, out, err) = compare_reports(
+                reference,
+                &current.report,
+                &["--strict", "--json", json.to_str().unwrap(), "--markdown", md.to_str().unwrap()],
+            );
+            assert_eq!(status, 0, "{out}\n{err}");
+            let summary = std::fs::read_to_string(md).unwrap();
+            for text in [&out, &summary] {
+                assert!(
+                    text.contains("K1") && text.contains(&format!("{direction} coverage: textDocument/completion")),
+                    "{text}"
+                );
+            }
+            let doc: Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+            assert_eq!(doc["incomplete"], false);
+            assert_eq!(doc["results"][0]["change"], "changed");
+            assert_eq!(
+                doc["results"][0][format!("{direction}_methods")],
+                serde_json::json!(["textDocument/completion"])
+            );
+        }
+    }
+}
+
+#[test]
+fn compare_k1_does_not_claim_a_fix_when_the_broken_method_disappears() {
+    let args = ["--only", "K1"];
+    let before = run(&["--fault", "advertises-unimplemented"], &args);
+    let gone = run(&[], &args);
+    let fixed = run(&["--fault", "capability-other-error"], &args);
+    let (status, out, err) = compare_reports(&before.report, &gone.report, &["--strict"]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert!(!out.contains("FIXED") && out.contains("lost coverage: textDocument/documentColor"), "{out}");
+    let (status, out, err) = compare_reports(&before.report, &fixed.report, &["--strict"]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert!(out.contains("FIXED") && !out.contains("lost coverage"), "{out}");
+}
+
+#[test]
+fn compare_k1_does_not_treat_an_ordinary_answer_as_a_mutation_fix() {
+    let (path, _keep) = mutation_variant(&[
+        ("cases = 4", "cases = 1"),
+        ("steps = 2", "steps = 1"),
+        ("requests_per_step = 2", "requests_per_step = 1\nrequests = [\"textDocument/hover\"]"),
+    ]);
+    let args = ["--only", "K1", "--timeout", "2"];
+    let before = mutated_with(&path, &["method-not-found-while-unbalanced"], &args).0;
+    let after = mutated_with(&path, &["ignore-while-unbalanced"], &args).0;
+    expect(&before, "K1", "fail");
+    expect(&after, "K1", "pass");
+    assert_eq!(result_row(&before, "K1")["mutation_failure"], true);
+    assert!(result_row(&after, "K1").get("mutation_failure").is_none());
+    let compact = serde_json::from_str(&portable(&before.report).0).unwrap();
+    for reference in [&before.report, &compact] {
+        let (status, out, err) = compare_reports(reference, &after.report, &["--strict"]);
+        assert_eq!(status, 0, "{out}\n{err}");
+        assert!(out.contains("CHANGED") && out.contains("could not verify a fix"), "{out}");
+    }
+}
+
+#[test]
+fn compare_k1_accepts_older_baselines_without_claiming_a_fix() {
+    let args = ["--only", "K1"];
+    let before = run(&["--fault", "advertises-unimplemented"], &args);
+    let after = run(&[], &args);
+    let compact = serde_json::from_str(&portable(&before.report).0).unwrap();
+    for mut reference in [before.report, compact] {
+        let row = reference["results"][0].as_object_mut().unwrap();
+        row.remove("methods");
+        row.remove("causes");
+        let (status, out, err) = compare_reports(&reference, &after.report, &[]);
+        assert_eq!(status, 0, "{out}\n{err}");
+        assert!(out.contains("CHANGED") && !out.contains("FIXED"), "{out}");
+        assert!(err.contains("only one run recorded"), "{err}");
+    }
 }
 
 #[test]

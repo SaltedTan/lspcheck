@@ -31,6 +31,8 @@ v0.10.0 adds [portable baselines](portable-baselines.md) and records
 [failure causes](regression-comparison.md#failure-causes) for J2, J5 and K2 so a comparison can flag
 a new violation of a check that already failed. The [GitHub Actions example](../examples/ci/README.md)
 reads a portable baseline from the pull request's base commit.
+The development build records K1 failures by method and compares
+[which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -867,10 +869,14 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
   J2 collects every unmatched reply it blames. An early reply remains early even if the request
-  gets a separate answer later. J5 inspects all independent fields of each rejected envelope. K2
-  records the role and method of each message with a validation failure before limiting the examples
-  shown in its detail. The comparator accepts only defined rule names and methods from the vendored
-  model. It never compares or reproduces the free-form detail.
+  gets a separate answer later. J5 inspects all independent fields of each rejected envelope.
+  K1 collects distinct methods from the final request outcomes, after late replies and possible
+  withdrawals have been considered. It combines failures from the capabilities and mutation scenarios.
+  Only the capabilities scenario supplies method coverage. The mutation scenario samples requests,
+  so a later pass on the original document cannot confirm a fix for a failure during mutation.
+  K2 records the role and method of each message with a validation failure before limiting the examples
+  shown in its detail. The comparator accepts only defined rule names, K1 methods from the probe table
+  and K2 methods from the vendored model. It never compares or reproduces the free-form detail.
 - Terminal summary in catalogue order, with counts and a line per check.
 - `--json`: a versioned report; `json_report` and `SCHEMA` in [src/report.rs](../src/report.rs) define its fields and
   schema identifier.

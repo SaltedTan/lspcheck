@@ -108,6 +108,12 @@ Use `--strict` to include new `SHOULD` and `POLICY` failures too. For J2, J5 and
 For example, a server that already sent duplicate replies can now fail CI for replying to an ID the
 client never sent.
 
+The development build also tracks K1 by method. If an advertised completion request starts
+returning `MethodNotFound`, CI catches it even when hover already failed K1.
+If the server stops advertising completion, the comparison shows the
+[change in method coverage](docs/regression-comparison.md#k1-method-coverage).
+CI can still pass if K1 judges other methods.
+
 Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing
 a change to the server. For example, a longer timeout may let a previously failing check pass.
 Warnings name the settings that changed and leave the exit status alone. Keep the profile and workspace

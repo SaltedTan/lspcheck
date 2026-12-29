@@ -48,6 +48,15 @@ distinct [cause codes](regression-comparison.md#failure-causes). A reviewed dupl
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
 ```
 
+In the development build, K1 rows also retain the [methods K1 judged](regression-comparison.md#k1-method-coverage)
+and any failing methods. Review these names before sharing a baseline. They can reveal which features
+the server offers. The lists contain only names from K1's request table. A `mutation_failure` flag
+marks a failure seen during mutation.
+
+```json
+{"id":"K1","basis":"MUST","verdict":"fail","causes":["textDocument/hover"],"methods":["textDocument/hover","workspace/symbol"]}
+```
+
 The exporter builds a new document from these fields. It omits server arguments, paths, arbitrary
 client settings, diagnostics, samples, file contents, timestamps and transcripts. It leaves out
 hashes of private values because a digest can confirm a guess about a short value.
@@ -58,7 +67,8 @@ hashes of private values because a digest can confirm a guess about a short valu
   requested case. A stop during the last case still counts as an interruption. M1 to M3 require
   a recorded plan unless they were skipped or the scenario failed to start.
 - Use the same lspcheck version to run, export and compare. Rerun the reference after an upgrade
-  or if a failing J2, J5 or K2 lacks cause codes. Development builds can share a version string.
+  or if a failing J2, J5, K1 or K2 lacks cause codes at export. Development builds can share a
+  version string. An existing same-version baseline from before K1 recorded methods remains readable.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a
   `request:workspace/configuration` violation. Only the server sends that request, so a

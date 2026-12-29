@@ -72,7 +72,7 @@ impl Baseline {
         let Object(b): Object<Self> = serde_json::from_str(text).map_err(|_| "invalid portable baseline")?;
         let original: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid portable baseline")?;
         if original != serde_json::to_value(&b).expect("baseline serializes") {
-            return Err("unexpected baseline field or unsorted failure causes".into());
+            return Err("unexpected baseline field or unsorted evidence".into());
         }
         if !b.results.is_sorted_by_key(catalogue_order) {
             return Err("baseline checks must be in catalogue order".into());
@@ -177,7 +177,14 @@ fn validate_reference(report: &Report) -> Result<(), String> {
         if row.verdict == Verdict::Error {
             return Err(format!("{} reported ERROR. Resolve it before accepting a baseline.", row.id));
         }
-        if row.verdict == Verdict::Fail && matches!(row.id.as_str(), "J2" | "J5" | "K2") && row.causes.is_empty() {
+        // A pre-method portable K1 row can still be read. New exports
+        // need the failing methods, even when the input is an older report.
+        let legacy_k1 = report.schema == SCHEMA && row.id == "K1" && row.methods.is_none();
+        if row.verdict == Verdict::Fail
+            && matches!(row.id.as_str(), "J2" | "J5" | "K1" | "K2")
+            && row.causes.is_empty()
+            && !legacy_k1
+        {
             return Err(format!("{} lacks failure causes. Rerun the reference server.", row.id));
         }
     }
@@ -349,6 +356,64 @@ mod tests {
         doc["inputs"]["mutation"] = Value::Null;
         doc["results"] = json!([{"id":"F1","basis":"MUST","verdict":"pass"}]);
         doc
+    }
+
+    #[test]
+    fn k1_baselines_keep_only_validated_public_methods() {
+        let mut doc = plain_report();
+        let hover = "textDocument/hover";
+        let rename = "textDocument/rename";
+        doc["results"] = json!([{
+            "id":"K1", "basis":"MUST", "verdict":"fail", "causes":[hover],
+            "methods":[rename, hover], "detail":"PRIVATE"
+        }]);
+        let baseline = project(&doc);
+        assert_eq!(baseline["results"][0]["methods"], json!([hover, rename]));
+        assert!(!baseline.to_string().contains("PRIVATE"));
+        assert_eq!(check(&baseline, &doc).unwrap()["status"], 0);
+        let mut reordered = baseline.clone();
+        reordered["results"][0]["methods"] = json!([rename, hover]);
+        assert!(check(&reordered, &doc).is_err());
+        for (field, value) in [
+            ("methods", json!(null)),
+            ("methods", json!([hover, hover])),
+            ("methods", json!([hover, "PRIVATE"])),
+            ("methods", json!([hover, "shutdown"])),
+            ("methods", json!([rename])),
+            ("mutation_failure", json!(true)),
+            ("causes", json!(["PRIVATE"])),
+            ("id", json!("L4")),
+        ] {
+            let mut bad = doc.clone();
+            let mut compact = baseline.clone();
+            bad["results"][0][field] = value.clone();
+            compact["results"][0][field] = value;
+            for err in [
+                Baseline::create(&bad.to_string()).err().expect(field),
+                check(&compact, &doc).expect_err(field),
+                check(&baseline, &bad).expect_err(field),
+            ] {
+                assert!(!err.contains("PRIVATE"), "{err}");
+            }
+        }
+        doc["results"][0].as_object_mut().unwrap().remove("causes");
+        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert_eq!(check(&baseline, &doc).unwrap()["status"], 2);
+    }
+
+    #[test]
+    fn k1_mutation_can_fail_on_a_method_absent_from_regular_coverage() {
+        let mut doc = report();
+        doc["results"] = json!([{
+            "id":"K1", "basis":"MUST", "verdict":"fail",
+            "methods":["workspace/symbol"], "causes":["textDocument/hover"], "mutation_failure":true
+        }]);
+        let baseline = project(&doc);
+        assert_eq!(check(&baseline, &doc).unwrap()["status"], 0);
+        doc["results"][0]["causes"] = json!(["textDocument/rename"]);
+        let new = check(&baseline, &doc).unwrap();
+        assert_eq!(new["status"], 1);
+        assert_eq!(new["results"][0]["new_causes"], json!(["textDocument/rename"]));
     }
 
     #[test]
