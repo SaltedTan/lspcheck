@@ -8044,9 +8044,11 @@ fn judge_j7(runs: &[ScenarioRun]) -> CheckResult {
 fn judge_l9(runs: &[ScenarioRun], allowed: &[String]) -> CheckResult {
     let all = observed(runs).collect::<Vec<_>>();
     if all.iter().any(|(_, o)| o.coverage == Coverage::None) {
-        return result("all", "L9", Verdict::NotExercised, "lspcheck can't track descendants on this platform yet");
+        return result("all", "L9", Verdict::NotExercised, "descendant tracking wasn't enabled for this run");
     }
-    let is_allowed = |p: &&ProcInfo| allowed.contains(&p.name);
+    // On Windows accept ASCII case differences in the executable name.
+    let is_allowed =
+        |p: &&ProcInfo| allowed.iter().any(|a| *a == p.name || cfg!(windows) && a.eq_ignore_ascii_case(&p.name));
     let leftovers = |keep: bool| {
         all.iter()
             .filter(|(_, o)| !o.killed)
@@ -8107,7 +8109,7 @@ fn judge_l9(runs: &[ScenarioRun], allowed: &[String]) -> CheckResult {
     let not_stopped: Vec<String> = all.iter().flat_map(|(_, o)| &o.not_stopped).map(ProcInfo::to_string).collect();
     if !not_stopped.is_empty() {
         detail = format!(
-            "{detail}{}lspcheck couldn't stop {}",
+            "{detail}{}still running at the last cleanup scan: {}",
             if detail.is_empty() { "" } else { "; " },
             not_stopped.join(", ")
         );
@@ -10643,6 +10645,17 @@ while header := sys.stdin.buffer.readline():
         // Without the leak, the failed search makes the result unknown.
         let runs = [observed_run("lifecycle", vec![], None), observed_run("pre-initialize", vec![], Some("no /proc"))];
         assert_eq!(judge_l9(&runs, &[]).verdict, Verdict::Error);
+    }
+
+    #[test]
+    fn allowed_names_ignore_case_only_on_windows() {
+        let helper = ProcInfo { pid: 42, ppid: 0, pgid: 0, name: "Helper.exe".into() };
+        let runs = [observed_run("lifecycle", vec![helper], None)];
+        let judge = |allowed: &str| judge_l9(&runs, &[allowed.into()]).verdict;
+        assert_eq!(judge("Helper.exe"), Verdict::Pass);
+        assert_eq!(judge("helper.EXE"), if cfg!(windows) { Verdict::Pass } else { Verdict::Fail });
+        // The extension is part of the name.
+        assert_eq!(judge("Helper"), Verdict::Fail);
     }
 
     #[test]
