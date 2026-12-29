@@ -284,7 +284,9 @@ struct Evidence {
     problems: Vec<(Duration, Problem)>,
     content_types: Vec<(Duration, String)>,
     limit: Option<(Duration, String)>,
-    /// Where content was lost: every frame skipped for its size, and every
+    /// First complete JSON body whose contents lspcheck couldn't decode.
+    undecoded: Option<(Duration, String)>,
+    /// Where content was lost: every frame lspcheck couldn't inspect, and every
     /// stretch of bytes that couldn't be read as a frame (a log line loses
     /// nothing, so it isn't one). Each spans from when its first byte arrived
     /// (or earlier) until it was complete, since a frame that turns out to be
@@ -370,13 +372,15 @@ pub struct Finish {
     pub scan_error: Option<String>,
     /// Processes lspcheck couldn't stop.
     pub not_stopped: Vec<ProcInfo>,
-    /// When and why lspcheck's inspection of stdout became incomplete, if it did.
+    /// When and why lspcheck's inspection of framing became incomplete, if it did.
     pub limit: Option<(Duration, String)>,
+    /// First complete JSON body whose contents lspcheck couldn't decode.
+    pub undecoded: Option<(Duration, String)>,
     /// Why lspcheck's own side of the conversation was incomplete (it
     /// couldn't answer one of the server's requests), if it was. This can
     /// explain a reply that never came, but not what stdout contained.
     pub own_limit: Option<(Duration, String)>,
-    /// Where content was lost: frames skipped for their size and bytes that
+    /// Where content was lost: frames skipped during inspection and bytes that
     /// couldn't be read as a frame, each from when its first byte arrived
     /// until it was complete (or the session ended).
     pub lost: Vec<(Duration, Duration, String)>,
@@ -741,6 +745,7 @@ impl Session {
         let unread = ev.problems.iter().any(|(_, p)| !matches!(p, Problem::Garbage(_)));
         ev.limit
             .as_ref()
+            .or(ev.undecoded.as_ref())
             .or(self.own_limit.as_ref())
             .map(|(_, why)| why.clone())
             .or_else(|| unread.then(|| "some of the server's frames couldn't be read (see F1)".to_string()))
@@ -1708,6 +1713,7 @@ impl Session {
             scan_error,
             not_stopped,
             limit: evidence.limit,
+            undecoded: evidence.undecoded,
             own_limit: self.own_limit.take(),
             lost: evidence.lost,
             stopped: evidence.stopped,
@@ -1809,18 +1815,29 @@ async fn read_stdout(
         let problem = match chunk {
             Chunk::Frame { headers, body, start, .. } => {
                 content_types(&mut ev, &headers);
-                match Message::parse(&body) {
-                    Ok(m) => {
-                        if ev.non_ascii.is_none() && !body.is_ascii() {
-                            ev.non_ascii = Some(at);
+                let decoded = Message::parse(&body);
+                if decoded.is_err()
+                    && let Err(error) = message::check_json_syntax(&body)
+                {
+                    ev.unparsed.push((at, body.len(), start));
+                    Problem::NotJson { body, error }
+                } else {
+                    // The declared bytes hold one JSON value, even if we
+                    // couldn't decode it to look for a request or reply.
+                    if ev.non_ascii.is_none() && !body.is_ascii() {
+                        ev.non_ascii = Some(at);
+                    }
+                    match decoded {
+                        Ok(m) => {
+                            let _ = tx.send((at, Inbound::Message(m)));
                         }
-                        let _ = tx.send((at, Inbound::Message(m)));
-                        return;
+                        Err(error) => {
+                            let why = format!("lspcheck couldn't decode a {}-byte JSON body ({error})", body.len());
+                            ev.lost.push((began, at, why.clone()));
+                            ev.undecoded.get_or_insert((at, why));
+                        }
                     }
-                    Err(error) => {
-                        ev.unparsed.push((at, body.len(), start));
-                        Problem::NotJson { body, error }
-                    }
+                    return;
                 }
             }
             Chunk::Oversized { headers, content_length, limit } => {

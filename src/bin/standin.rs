@@ -145,6 +145,10 @@ const FAULTS: &[(&str, &str)] = &[
         "send a 2 MiB log message before answering lspcheck/unknownRequest (J4's first request)",
     ),
     (
+        "deep-json-before-unknown-reply",
+        "lawful: send a notification with 128 nested arrays before answering lspcheck/unknownRequest",
+    ),
+    (
         "inflated-before-shutdown",
         "before replying to shutdown, start a frame whose 2 MiB body never comes, so it swallows the reply",
     ),
@@ -2648,6 +2652,17 @@ fn main() {
                 out.frame(
                     &json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"type": 4, "message": text}}),
                 );
+                out.frame(&err(&id, -32601, "method not found"));
+            }
+            "lspcheck/unknownRequest" if fault("deep-json-before-unknown-reply") => {
+                // Keep the non-ASCII text here even with ascii-escape, so
+                // this can be the only frame that exercises F2.
+                let body = format!(
+                    r#"{{"jsonrpc":"2.0","method":"lspcheck/deepJson","params":{}"é"{}}}"#,
+                    "[".repeat(128),
+                    "]".repeat(128)
+                );
+                out.raw(format!("Content-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
                 out.frame(&err(&id, -32601, "method not found"));
             }
             "$/lspcheck/unknownRequest" if fault("result-and-error") => out.frame(&json!({

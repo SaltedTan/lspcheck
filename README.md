@@ -410,14 +410,22 @@ file, so pass `--transcript` to choose another path or remove the existing outpu
 only when replay created it; an existing empty workspace is kept. The exit status is 0 when the replay ran, 2 for usage
 errors and transcripts that can't be read. Replay shows *what changed*; to judge checks on the server, run `lspcheck` on it.
 
-lspcheck inspects at most `--max-output-mib` (256) of stdout per scenario and frames of at most `--max-frame-mib` (64).
-These are lspcheck's own limits, not protocol rules: past them it keeps reading so the server isn't blocked, but stops
-inspecting. A reply that never arrived is then reported as `ERROR` (inconclusive), not `FAIL`, if a frame lspcheck
-skipped was arriving at any time between sending the request and giving up on the reply, or lspcheck stopped inspecting
-before it gave up, since the reply might have been in what it didn't inspect. See the
+### Inspection limits
+
+lspcheck inspects at most `--max-output-mib` (256) of stdout per scenario. It keeps reading after that so the
+server isn't blocked. If one frame exceeds `--max-frame-mib` (64), lspcheck skips its body and resumes inspection
+at the next frame.
+
+If a JSON message nests arrays or objects 128 levels deep or more, lspcheck can still check the frame and count
+its bytes, but can't decode the message. Checks that need to know what it contained report `ERROR`. For example,
+a deeply nested reply containing non-ASCII text can pass F1 and F2 while leaving J5 inconclusive.
+
+If a frame lspcheck skipped or couldn't decode was arriving while it waited for a reply, the frame might have
+held that reply. A missing reply then gives `ERROR` (inconclusive), as it does if inspection stopped before the
+wait ended. A frame that was complete before the request was sent can't have held its reply. See the
 [robustness reference](docs/design.md#capabilities-and-robustness) for R1, R3 and R4's evidence rules.
-A frame that was complete before the request was sent can't have held its reply, so it excuses nothing.
-Likewise, a `PASS` or `NOT EXERCISED` that relied on lspcheck seeing everything in a window becomes `ERROR` if it finds,
+
+A `PASS` or `NOT EXERCISED` that relied on lspcheck seeing everything in a window becomes `ERROR` if it finds,
 once the server's output has been read to the end, that it missed something there (a frame still arriving at the time
 may turn out to be cut short). A failure lspcheck saw
 directly, such as a wrong result, stays `FAIL`. The same happens when some of the server's frames can't be read at all,

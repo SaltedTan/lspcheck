@@ -609,7 +609,9 @@ pub struct Observations {
     pub scan_error: Option<String>,
     pub not_stopped: Vec<ProcInfo>,
     pub limit: Option<(Duration, String)>,
-    /// Every message the server sent, in order.
+    /// First complete JSON body lspcheck couldn't decode, if any.
+    pub undecoded: Option<(Duration, String)>,
+    /// Every message lspcheck decoded, in order.
     pub messages: Vec<(Duration, Message)>,
     /// When lspcheck sent `initialized`, if it did.
     pub initialized_at: Option<Duration>,
@@ -1473,6 +1475,7 @@ fn observations(
         scan_error: f.scan_error,
         not_stopped: f.not_stopped,
         limit: f.limit,
+        undecoded: f.undecoded,
         messages: f.messages,
         initialized_at: f.initialized_at,
         j3_incomplete: f.j3_incomplete,
@@ -7670,11 +7673,14 @@ fn judge_f8(runs: &[ScenarioRun]) -> CheckResult {
     cross("F8", runs, failures, "", true)
 }
 
-/// `r`, or an error when it would pass but a frame lspcheck couldn't read
-/// (see F1) might have been a response or message the check judges.
+/// `r`, or an error when it would pass but an unreadable message might
+/// have been a response or message the check judges.
 fn unless_unreadable(runs: &[ScenarioRun], r: CheckResult) -> CheckResult {
     if r.verdict != Verdict::Pass {
         return r;
+    }
+    if let Some((name, (at, why))) = observed(runs).find_map(|(n, o)| o.undecoded.as_ref().map(|u| (n, u))) {
+        return result("all", r.id, Verdict::Error, format!("inconclusive: in {name} at {} ms, {why}", at.as_millis()));
     }
     let unread = observed(runs).find_map(|(name, o)| {
         let problem = o.problems.iter().find(|(_, p)| !matches!(p, Problem::Garbage(_))).map(|(at, _)| *at);
@@ -10475,6 +10481,7 @@ while header := sys.stdin.buffer.readline():
                 scan_error: scan_error.map(str::to_string),
                 not_stopped: Vec::new(),
                 limit: None,
+                undecoded: None,
                 messages: Vec::new(),
                 initialized_at: None,
                 j3_incomplete: None,
