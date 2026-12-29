@@ -7,6 +7,7 @@
 pub(crate) mod inputs;
 
 use crate::checks::{Basis, Verdict};
+use crate::metamodel;
 use crate::report::SCHEMA;
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -77,6 +78,51 @@ struct Row {
     basis: Basis,
     #[serde(deserialize_with = "label")]
     verdict: Verdict,
+    #[serde(default, deserialize_with = "causes")]
+    causes: Vec<String>,
+}
+
+// The output can appear in CI logs and Markdown. Accept only public rule
+// names or methods from the same model that K2 checks, never report prose.
+fn valid_cause(id: &str, code: &str) -> bool {
+    match id {
+        "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
+        "J5" => matches!(
+            code,
+            "batch"
+                | "non-object"
+                | "jsonrpc"
+                | "method"
+                | "missing-method-or-id"
+                | "result-and-error"
+                | "missing-outcome"
+                | "error-code"
+                | "error-message"
+                | "params"
+                | "response-id-type"
+                | "response-id-range"
+                | "request-id-null"
+                | "request-id-type"
+                | "request-id-range"
+        ),
+        "K2" => match code.split_once(':') {
+            Some(("result", method)) => method != "shutdown" && metamodel::model().result(method).is_some(),
+            Some((role @ ("request" | "notification"), method)) => {
+                metamodel::model().server_params(method, role == "request").is_some()
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn causes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let mut codes = Vec::<String>::deserialize(d)?;
+    codes.sort_unstable();
+    if codes.is_empty() || codes.windows(2).any(|w| w[0] == w[1]) {
+        return Err(serde::de::Error::custom("expected distinct causes"));
+    }
+    Ok(codes)
 }
 
 // A verdict or basis must be a string. Serde also accepts {"pass":null}
@@ -129,6 +175,11 @@ impl Report {
         for row in self.rows() {
             if !valid_id(&row.id) {
                 return Err("invalid check ID".into());
+            }
+            if !row.causes.is_empty()
+                && (row.verdict != Verdict::Fail || !row.causes.iter().all(|code| valid_cause(&row.id, code)))
+            {
+                return Err(format!("invalid failure causes for {}", row.id));
             }
             if rows.insert(row.id.as_str(), row).is_some() {
                 return Err(format!("duplicate check ID {}", row.id));
@@ -211,6 +262,7 @@ enum Warning {
     Inputs,
     #[serde(rename = "l9-allowlist")]
     Allowlist,
+    Causes,
     #[serde(untagged)]
     Setting(&'static str),
 }
@@ -221,6 +273,7 @@ impl Warning {
             Self::Server => "server command differs".into(),
             Self::Profile => "profile differs".into(),
             Self::Host => "host differs".into(),
+            Self::Causes => "baseline lacks failure causes for a repeated failure. Rerun the reference server.".into(),
             Self::Inputs => {
                 "cannot compare run settings because a record is missing or uses an unsupported format".into()
             }
@@ -260,6 +313,20 @@ struct Finding {
     before: Option<Verdict>,
     after: Option<Verdict>,
     change: Change,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    new_causes: Vec<String>,
+}
+
+impl Finding {
+    fn explanation(&self) -> String {
+        if !self.new_causes.is_empty() {
+            format!(" (new: {})", self.new_causes.join(", "))
+        } else if self.change == Change::Lost && self.after == Some(Verdict::Fail) {
+            " (missing failure causes)".into()
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// The comparison document. Only validated IDs and fixed vocabulary cross
@@ -298,12 +365,13 @@ impl Comparison {
             let added = if r.before.is_none() && r.change != Change::Added { " (added)" } else { "" };
             writeln!(
                 out,
-                "{:<11}  {:<3}  {:<6}  {} -> {}{added}",
+                "{:<11}  {:<3}  {:<6}  {} -> {}{added}{}",
                 r.change.label().to_ascii_uppercase(),
                 r.id,
                 r.basis.label(),
                 r.before.map_or("ABSENT", Verdict::label),
-                r.after.map_or("ABSENT", Verdict::label)
+                r.after.map_or("ABSENT", Verdict::label),
+                r.explanation()
             )
             .unwrap();
         }
@@ -326,20 +394,20 @@ impl Comparison {
         for warning in self.warnings() {
             writeln!(out, "- Warning: {warning}").unwrap();
         }
-        // IDs contain only ASCII capitals and digits. Every other cell
-        // comes from an enum, so no report text can introduce Markdown.
+        // Only validated IDs, rule names and enum labels reach the table.
         for (i, r) in self.changes().enumerate() {
             if i == 0 {
                 out.push_str("\n| Check | Basis | Baseline | Current | Change |\n| --- | --- | --- | --- | --- |\n");
             }
             writeln!(
                 out,
-                "| {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {}{} |",
                 r.id,
                 r.basis.label(),
                 r.before.map_or("ABSENT", Verdict::label),
                 r.after.map_or("ABSENT", Verdict::label),
-                r.change.label()
+                r.change.label(),
+                r.explanation()
             )
             .unwrap();
         }
@@ -386,6 +454,7 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     let mut incomplete = !incomplete_runs.is_empty();
     let mut results = Vec::new();
     let mut must_failed = false;
+    let mut missing_baseline_causes = false;
     let mut counts = BTreeMap::new();
     let removed = baseline.rows().filter(|row| !new.contains_key(row.id.as_str()));
     for row in current.rows().chain(removed) {
@@ -395,14 +464,32 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
         }
         let from = before.map(|r| r.verdict);
         let to = new.get(row.id.as_str()).map(|r| r.verdict);
-        let change = Change::between(from, to);
+        let mut change = Change::between(from, to);
+        let mut new_causes = Vec::new();
+        if let Some(prior) = before.filter(|_| change == Change::Known) {
+            let prior = &prior.causes;
+            if prior.is_empty() {
+                // Reports predating causes compare exactly as before.
+                missing_baseline_causes |= !row.causes.is_empty();
+            } else if row.causes.is_empty() {
+                change = Change::Lost;
+            } else {
+                new_causes = row.causes.iter().filter(|code| !prior.contains(code)).cloned().collect();
+                if !new_causes.is_empty() {
+                    change = Change::NewFailure;
+                }
+            }
+        }
         *counts.entry(change).or_insert(0) += 1;
         match change {
             Change::Regression | Change::NewFailure => must_failed |= row.basis == Basis::Must,
             Change::Error | Change::Lost | Change::Removed => incomplete = true,
             _ => {}
         }
-        results.push(Finding { id: row.id.clone(), basis: row.basis, before: from, after: to, change });
+        results.push(Finding { id: row.id.clone(), basis: row.basis, before: from, after: to, change, new_causes });
+    }
+    if missing_baseline_causes {
+        warnings.push(Warning::Causes);
     }
     let failed = counts.contains_key(&Change::Regression) || counts.contains_key(&Change::NewFailure);
     // Match report::exit_code's precedence, counting only new failures.
@@ -474,7 +561,7 @@ mod tests {
                         // Keep both reports conclusive even when the test row is missing.
                         let mut r = report(&[("L4", Pass)]);
                         if let Some(verdict) = v {
-                            r.results.push(Object(Row { id: "ZZ12".into(), basis, verdict }));
+                            r.results.push(Object(Row { id: "ZZ12".into(), basis, verdict, causes: Vec::new() }));
                         }
                         r
                     };
@@ -505,6 +592,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cause_sets_are_optional_but_losing_recorded_evidence_is_incomplete() {
+        let old = report(&[("J2", Fail), ("J5", Fail)]);
+        let mut recorded = report(&[("J2", Fail), ("J5", Fail)]);
+        recorded.results[0].0.causes = vec!["unsent-id".into(), "duplicate-reply".into()];
+        recorded.results[1].0.causes = vec!["error-code".into()];
+
+        let legacy = compare(&old, &old, true).unwrap();
+        assert_eq!(legacy.status, 0);
+        assert!(legacy.warnings.is_empty());
+        let mixed = compare(&old, &recorded, true).unwrap();
+        assert_eq!(mixed.status, 0);
+        assert_eq!(json!(mixed)["warnings"], json!(["causes"]));
+        assert!(mixed.markdown().contains("baseline lacks failure causes"));
+        let lost = compare(&recorded, &old, false).unwrap();
+        assert_eq!(lost.status, 2);
+        assert!(lost.incomplete);
+        assert_eq!(json!(lost)["counts"], json!({"lost": 2}));
+        assert!(lost.terminal().contains("missing failure causes"));
+
+        let mut current = report(&[("J2", Fail), ("J5", Fail)]);
+        current.results[0].0.causes = vec!["duplicate-reply".into(), "unsent-id".into()];
+        current.results[1].0.causes = vec!["error-code".into()];
+        assert_eq!(compare(&recorded, &current, true).unwrap().status, 0);
+        current.results[0].0.causes.push("early-reply".into());
+        current.results[1].0.causes.clear();
+        let mixed = compare(&recorded, &current, false).unwrap();
+        assert_eq!(mixed.status, 1);
+        assert!(mixed.incomplete);
+        assert_eq!(json!(mixed)["results"][0]["new_causes"], json!(["early-reply"]));
+    }
+
+    #[test]
+    fn only_distinct_public_causes_for_the_failing_check_are_accepted() {
+        let read = |id, verdict, codes: Value| {
+            let row = json!({"id": id, "basis": "MUST", "verdict": verdict, "causes": codes});
+            let text = json!({"schema": SCHEMA, "lspcheck": "1", "results": [row]}).to_string();
+            let report = Report::parse(&text)?;
+            report.index().map(|_| ())
+        };
+        for (id, verdict, codes) in [
+            ("J2", Pass, json!(["unsent-id"])),
+            ("J2", Fail, json!([])),
+            ("J2", Fail, json!(null)),
+            ("J2", Fail, json!(["duplicate-reply", "unsent-id", "duplicate-reply"])),
+            ("J2", Fail, json!([{"unsent-id":null}])),
+            ("J2", Fail, json!(["private | text"])),
+            ("J5", Fail, json!(["duplicate-reply"])),
+            ("K2", Fail, json!(["notification:private"])),
+            ("K2", Fail, json!(["request:window/logMessage"])),
+            ("K2", Fail, json!(["result:shutdown"])),
+            ("K2", Fail, json!(["result:textDocument/hover\nprivate"])),
+            ("F1", Fail, json!(["unsent-id"])),
+        ] {
+            assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
+        }
+        read("K2", Fail, json!(["request:workspace/configuration", "result:textDocument/hover"])).unwrap();
     }
 
     #[test]

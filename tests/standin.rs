@@ -1534,6 +1534,8 @@ fn a_reply_read_before_its_request_was_sent_doesnt_satisfy_r4() {
     // answers nothing lspcheck had sent (J2).
     let r = fault("early-reply-for-id-minus-one");
     only_fails(&r, &["R4", "J2", "J5"]);
+    let j2 = r.report["results"].as_array().unwrap().iter().find(|row| row["id"] == "J2").unwrap();
+    assert_eq!(j2["causes"], serde_json::json!(["early-reply"]));
     let r4 = detail(&r, "R4");
     assert!(r4.starts_with("delivered request id(s) -1 got no response with the exact id"), "{r4}");
 }
@@ -5784,6 +5786,63 @@ fn compare_worked_example_shows_regression_fix_and_warning() {
     for private in [STANDIN, "--fault", "reinitialize", "reply-twice"] {
         assert!(!out.contains(private) && !err.contains(private), "{private} leaked:\n{out}\n{err}");
     }
+}
+
+#[test]
+fn compare_detects_new_causes_in_already_failing_checks() {
+    let args = ["--only", "J2,J5,K2"];
+    let before =
+        run(&["--fault", "reply-twice", "--fault", "no-jsonrpc-field", "--fault", "hover-contents-number"], &args);
+    let after =
+        run(&["--fault", "reply-unsent-id", "--fault", "string-error-code", "--fault", "bad-message-type"], &args);
+    for id in ["J2", "J5", "K2"] {
+        expect(&before, id, "fail");
+        expect(&after, id, "fail");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let json = dir.path().join("changes.json");
+    let md = dir.path().join("changes.md");
+    let (status, out, err) = compare_reports(
+        &before.report,
+        &after.report,
+        &["--json", json.to_str().unwrap(), "--markdown", md.to_str().unwrap()],
+    );
+    assert_eq!(status, 1, "{out}\n{err}");
+    assert!(out.contains("3 new failures"), "{out}");
+    let doc: Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+    let summary = std::fs::read_to_string(md).unwrap();
+    for (index, (id, old, new)) in [
+        ("J2", "duplicate-reply", "unsent-id"),
+        ("J5", "jsonrpc", "error-code"),
+        ("K2", "result:textDocument/hover", "notification:window/logMessage"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = &doc["results"][index];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["change"], "new-failure");
+        assert_eq!(before.report["results"][index]["causes"], serde_json::json!([old]));
+        assert_eq!(row["new_causes"], serde_json::json!([new]));
+        assert!(out.contains(new) && summary.contains(new), "{out}\n{summary}");
+    }
+    for private in ["lspcheck-unsent-", STANDIN, "bad-message-type"] {
+        assert!(!out.contains(private) && !summary.contains(private) && !doc.to_string().contains(private));
+    }
+}
+
+#[test]
+fn compare_checks_all_causes_even_when_the_first_was_known() {
+    let args = ["--only", "J2"];
+    let one = run(&["--fault", "reply-unsent-id"], &args);
+    let both = run(&["--fault", "reply-unsent-id", "--fault", "reply-twice"], &args);
+    let (status, out, _) = compare_reports(&one.report, &both.report, &["--strict"]);
+    assert_eq!(status, 1, "{out}");
+    assert!(out.contains("duplicate-reply") && !out.contains("unsent-id"), "{out}");
+    assert_eq!(both.report["results"][0]["causes"], serde_json::json!(["duplicate-reply", "unsent-id"]));
+    let (status, out, _) = compare_reports(&both.report, &one.report, &["--strict"]);
+    assert_eq!(status, 0);
+    assert_eq!(out, "1 known failure\n");
 }
 
 #[test]
