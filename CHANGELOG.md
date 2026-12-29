@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes) in
+  three more checks. J4 distinguishes ordinary unknown requests from `$/` requests. L5 distinguishes
+  a wrong reply after shutdown from a missing reply. R1 can flag a server exit after malformed JSON
+  even if the server already returned the wrong error. A new J4 cause fails CI by default. Use
+  `--strict` to fail CI on new L5 and R1 causes too.
+
 ### Documentation
 
 - The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)

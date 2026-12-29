@@ -181,7 +181,7 @@ fn validate_reference(report: &Report) -> Result<(), String> {
         // need the failing methods, even when the input is an older report.
         let legacy_k1 = report.schema == SCHEMA && row.id == "K1" && row.methods.is_none();
         if row.verdict == Verdict::Fail
-            && matches!(row.id.as_str(), "J2" | "J5" | "K1" | "K2")
+            && matches!(row.id.as_str(), "J2" | "J4" | "J5" | "K1" | "K2" | "L5" | "R1")
             && row.causes.is_empty()
             && !legacy_k1
         {
@@ -457,14 +457,28 @@ mod tests {
 
     #[test]
     fn baselines_need_a_complete_run_and_failure_codes() {
-        for (id, verdict) in [("F1", "error"), ("F1", "skip"), ("J2", "fail"), ("J5", "fail"), ("K2", "fail")] {
-            let row = json!({"id":id, "basis":"MUST","verdict":verdict});
+        for (id, verdict) in [
+            ("F1", "error"),
+            ("F1", "skip"),
+            ("J2", "fail"),
+            ("J4", "fail"),
+            ("J5", "fail"),
+            ("K2", "fail"),
+            ("L5", "fail"),
+            ("R1", "fail"),
+        ] {
+            let basis = CATALOGUE.iter().find(|c| c.id == id).unwrap().basis;
+            let row = json!({"id":id, "basis":basis, "verdict":verdict});
             let mut doc = plain_report();
             let mut compact = project(&doc);
             doc["results"][0] = row.clone();
             compact["results"][0] = row;
-            assert!(Baseline::create(&doc.to_string()).is_err(), "{id} {verdict}");
-            assert!(check(&compact, &report()).is_err(), "{id} {verdict}");
+            let export_error = Baseline::create(&doc.to_string()).err().expect("invalid reference");
+            let read_error = check(&compact, &doc).expect_err("invalid portable baseline");
+            assert_eq!(read_error, export_error, "{id} {verdict}");
+            if verdict == "fail" {
+                assert!(read_error.contains(&format!("{id} lacks failure causes")), "{read_error}");
+            }
         }
         let mut doc = report();
         let baseline = project(&doc);

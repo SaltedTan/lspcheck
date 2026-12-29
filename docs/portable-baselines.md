@@ -42,8 +42,9 @@ accept the regression.
 | `mutation` | The plan's `format`, `seed` and requested `cases`, or `null` |
 | `results` | One row per reported check in catalogue order, including `skip` and `not-exercised` |
 
-Each row keeps the catalogue ID, basis and verdict. A failing J2, J5 or K2 also keeps a sorted list of
-distinct [cause codes](regression-comparison.md#failure-causes). A reviewed duplicate reply looks like this.
+Each row keeps the catalogue ID, basis and verdict. A failure on a check that records
+[cause codes](regression-comparison.md#failure-causes) also keeps a sorted list of distinct codes.
+The development build adds J4, L5 and R1 to J2, J5, K1 and K2. A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
@@ -69,7 +70,8 @@ hashes of private values because a digest can confirm a guess about a short valu
   a recorded plan unless they were skipped or the scenario failed to start.
 - Use the same lspcheck version to run, export and compare. Version 0.11.0 rejects both a 0.10.0
   report at export and a 0.10.0 portable baseline at comparison. Rerun the reference after an
-  upgrade or if a failing J2, J5, K1 or K2 lacks cause codes at export.
+  upgrade. The development build also rejects a portable baseline with a J4, L5 or R1 failure
+  that lacks cause codes. Rerun the reference server with the same build to record them.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a
   `request:workspace/configuration` violation. Only the server sends that request, so a

@@ -34,6 +34,8 @@ reads a portable baseline from the pull request's base commit.
 v0.11.0 records K1 failures by method and compares
 [which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs. The CI example
 pins this release and shows how to [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0110).
+The development build records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1
+in full reports and portable baselines.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -871,6 +873,11 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
   J2 collects every unmatched reply it blames. An early reply remains early even if the request
   gets a separate answer later. J5 inspects all independent fields of each rejected envelope.
+  J4 and L5 distinguish a wrong reply from an unanswered request. Each J4 cause identifies the
+  ordinary or `$/` request. R1 can record a wrong reply to the malformed body and a failure to
+  serve the next request in the same run. A missing reply counts only after the session ends and
+  lspcheck knows it inspected the whole wait for that request. A wrong reply seen directly stands
+  even if another reply could have been missed.
   K1 collects distinct methods from the final request outcomes, after late replies and possible
   withdrawals have been considered. It combines failures from the capabilities and mutation scenarios.
   Only the capabilities scenario supplies method coverage. The mutation scenario samples requests,

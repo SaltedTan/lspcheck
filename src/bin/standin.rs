@@ -37,6 +37,8 @@ const FAULTS: &[(&str, &str)] = &[
     ),
     ("null-id-error-at-shutdown", "on shutdown, send an InternalError (-32603) with id null before the result"),
     ("dies-on-bad-json", "exit when a non-JSON body arrives"),
+    ("dies-on-probe-after-bad-json", "exit when the first probe after a non-JSON body arrives, without answering it"),
+    ("silent-on-probe-after-bad-json", "never answer the first probe after a non-JSON body"),
     ("json-into-next-header", "send a correctly counted body that the next frame's first header line would complete"),
     ("json-into-bad-header", "like json-into-next-header, with a space before that header line, making it invalid"),
     ("long-miscount", "send one long non-ASCII log message declaring a Content-Length of 1"),
@@ -837,6 +839,8 @@ fn main() {
     // Wrongly typed params, a non-JSON body or a large document just came,
     // and the next probe not yet.
     let mut after_odd_input = false;
+    // Whether the last odd input was a non-JSON body and no probe came since.
+    let mut after_bad_json = false;
     // A large document just came, and the next probe not yet.
     let mut after_large = false;
     // The rest of a notification begun after the checks were done, written
@@ -985,6 +989,7 @@ fn main() {
                     }
                 }
                 after_odd_input = true;
+                after_bad_json = true;
                 continue;
             }
         };
@@ -2319,6 +2324,14 @@ fn main() {
                 &json!({"jsonrpc": "2.0", "method": "window/logMessage", "params": {"type": 4, "message": text}}),
             );
             continue;
+        }
+        if method == "lspcheck/probe" && std::mem::take(&mut after_bad_json) {
+            if fault("dies-on-probe-after-bad-json") {
+                std::process::exit(2);
+            }
+            if fault("silent-on-probe-after-bad-json") {
+                continue;
+            }
         }
         if follows_odd_input && fault("big-reply-then-exit") {
             let mut reply = err(&id, -32601, "method not found");
