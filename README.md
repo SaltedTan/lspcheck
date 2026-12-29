@@ -64,6 +64,9 @@ cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.9.0
 
 ### In CI
 
+For a complete pull request workflow with a reviewed baseline, see the
+[GitHub Actions example](examples/ci/README.md). To check a server directly, use the step below.
+
 Pin a version and its checksum, so the check only changes when you upgrade it. Checks are added and refined between
 versions, and the [changelog](CHANGELOG.md) says which. The exit status fails the job when a `MUST` check fails
 (`--strict` also fails it on `SHOULD` and `POLICY` failures). `--json` and `--transcripts` keep the evidence, and

@@ -1,0 +1,74 @@
+# Copy to .github/workflows/compare.yml in the server repository.
+# Adapt the build and server commands. Review baseline.json on the base branch first.
+name: Compare language server checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the proposed merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Read the reviewed baseline from the base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: reference
+          sparse-checkout: baseline.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download and verify lspcheck
+        run: |
+          set -eu
+          version=0.9.0
+          archive="lspcheck-$version-x86_64-unknown-linux-musl.tar.gz"
+          sha256=876b1c2cf5198877d6bd120d09c59424dbd3481652b6c7f58f37fb345fc38023
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/SaltedTan/lspcheck/releases/download/v$version/$archive"
+          echo "$sha256  $archive" | sha256sum --check --strict
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/${archive%.tar.gz}" >> "$GITHUB_PATH"
+
+      - name: Build the server
+        working-directory: candidate
+        run: cargo build --locked --release --bin server
+
+      - name: Compare with the reviewed baseline
+        working-directory: candidate
+        run: |
+          set -eu
+          baseline="$GITHUB_WORKSPACE/reference/baseline.json"
+          if [ ! -f "$baseline" ]; then
+            echo "The base commit has no reviewed baseline.json." >&2
+            exit 2
+          fi
+
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          status=0
+          lspcheck --json "$dir/current.json" -- ./target/release/server --stdio >"$dir/run.log" 2>&1 || status=$?
+          case "$status" in
+            0|1) ;;
+            *) echo "lspcheck could not complete the run (exit $status)" >&2; exit "$status" ;;
+          esac
+
+          status=0
+          lspcheck compare --strict "$baseline" "$dir/current.json" --markdown "$dir/summary.md" || status=$?
+          if [ -f "$dir/summary.md" ]; then
+            if ! cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"; then
+              [ "$status" -ne 0 ] || status=2
+            fi
+          fi
+          exit "$status"
