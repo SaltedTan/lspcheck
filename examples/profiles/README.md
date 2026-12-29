@@ -69,13 +69,13 @@ field; this is the order to fill them in.
    lspcheck --profile examples/profiles/vscode-json-language-server.toml --only K1
    ```
 
-   K1 opens the `[document]` file and probes the methods the server advertises, at your
-   positions, without judging what the results contain. Read the `K1` line in the report: the
-   verdict says whether every advertised method was handled, and the detail after it names
-   anything that was not, such as a request answered with MethodNotFound, one left unanswered, or
-   error codes from a server still loading its workspace. A MethodNotFound failure usually means
-   the document, language ID or positions do not exercise the server the way a real client
-   would, so recheck those before assuming a server bug. For the JSON profile the detail reads
+   K1 opens the `[document]` file and probes a subset of the methods the server advertises, at
+   your positions, without judging what the results contain. Read the `K1` line in the report: the
+   verdict says whether every probed method was handled, and the detail after it names anything
+   that was not, such as a request answered with MethodNotFound, one left unanswered, or error
+   codes from a server still loading its workspace. A MethodNotFound result can indicate a server
+   bug, so do not assume it points to the profile; check the document, language ID and positions,
+   and the server's own behaviour, before deciding which side is at fault. For the JSON profile the detail reads
    like `10 request(s) for 8 advertised method(s) were answered, none with MethodNotFound`; the
    counts vary with the server version, so it is the verdict and the absence of MethodNotFound
    that tell you the profile exercises the server.
