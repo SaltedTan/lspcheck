@@ -328,7 +328,7 @@ pub struct CheckResult {
 
 /// How a failure about replies that never arrived is worded: a label for each
 /// window in [`CheckResult::absent_at`], in the same order, and the text
-/// around them. [`CheckResult::settle`] rebuilds the detail from it when only
+/// around them. `CheckResult::settle` rebuilds the detail from it when only
 /// some of the windows were incomplete, and leaves the detail as reported if
 /// the labels and windows differ in number.
 #[derive(Debug, Clone)]
@@ -342,11 +342,11 @@ pub struct AbsentDetail {
 /// How an [`AbsentDetail`] names its labels.
 #[derive(Debug, Clone)]
 pub enum AbsentNaming {
-    /// "<label><after> and N more; K others may have been answered unseen,
-    /// because …": the first label read in full, and the rest counted.
+    /// `<label><after> and N more; K others may have been answered unseen,
+    /// because …`: the first label read in full, and the rest counted.
     First,
-    /// "<before><label>, <label><after>; <unseen><label> may have been
-    /// answered unseen, because …<tail>": every label, in both lists.
+    /// `<before><label>, <label><after>; <unseen><label> may have been
+    /// answered unseen, because …<tail>`: every label, in both lists.
     All { before: String, unseen: String, tail: String },
 }
 
@@ -361,7 +361,7 @@ impl AbsentDetail {
 }
 
 /// A verdict's alternative if lspcheck turns out to have missed something
-/// in its evidence windows. [`MISSED`] in `detail` stands for the reason.
+/// in its evidence windows. `MISSED` in `detail` stands for the reason.
 #[derive(Debug, Clone)]
 pub enum Recheck {
     UnlessMissed {
@@ -380,7 +380,7 @@ pub enum Recheck {
     /// L6 or L7's failure for a server lspcheck saw still running a whole
     /// exit timeout after it went quiet: an error if, once the session has
     /// ended, the server may still have been waiting on lspcheck then (see
-    /// [`unquiet`]).
+    /// `unquiet`).
     StillRunning(Quiet),
 }
 
@@ -622,7 +622,7 @@ pub struct Observations {
     /// How the json-rpc scenario's dedicated J3 exercise went, if it ran.
     pub j3_exercise: Option<(Verdict, String)>,
     /// L2's encoding rule on the session's first initialize, if its result
-    /// had a capabilities object (see [`settle_l2`]).
+    /// had a capabilities object (see `settle_l2`).
     pub l2_encoding: Option<(Verdict, String)>,
     /// Why the session's first initialize may have had a result lspcheck
     /// didn't see, if it got none and lspcheck missed output while it waited.
@@ -911,7 +911,7 @@ pub const MUTATION_OFF: &str = "mutation is off; pass --mutate";
 pub const NO_SEED_FILE: &str =
     "no seed file: the profile names none in [mutation].files and has no [document] to mutate";
 /// The checks the mutation scenario extends: it judges them on its own
-/// evidence as well, and [`combine_extended`] folds its verdict into the one
+/// evidence as well, and `combine_extended` folds its verdict into the one
 /// their own scenario gives.
 pub const EXTENDED: &[&str] = &["D1", "D2", "D6", "K1"];
 

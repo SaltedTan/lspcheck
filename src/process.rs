@@ -275,7 +275,7 @@ mod unix {
     const REMOVE_WITHIN: Duration = Duration::from_secs(5);
 
     /// The sentinel: holds its process group open until stdin ends, which it
-    /// does when lspcheck closes it or is gone. Without [`SESSION_ENDED`]
+    /// does when lspcheck closes it or is gone. Without `SESSION_ENDED`
     /// first, lspcheck didn't stop the group, so the sentinel kills it, and
     /// itself with it, and leaves a process behind to remove the workspace.
     /// Only a group it leads: run by hand from a script, it would be in
@@ -376,7 +376,7 @@ mod unix {
         /// `GroupAndEscaped`), and every process descended from one of those,
         /// whatever its group. A process found only through its parent is
         /// confirmed by listing processes again on Linux (see
-        /// [`link_holds`]), and never elsewhere. After `deadline` no listing
+        /// `link_holds`), and never elsewhere. After `deadline` no listing
         /// begins but a first read of /proc, which waits on no process, and
         /// `ps` is stopped at it.
         pub fn descendants(&self, deadline: Instant) -> Result<Found, String> {

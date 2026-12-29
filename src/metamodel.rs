@@ -8,7 +8,7 @@
 //! structural, as LSP's types are: a property a structure doesn't name is
 //! lawful (servers add extensions), and definitions marked `proposed` aren't
 //! judged. The syntax of `URI`, `DocumentUri` and `RegExp` strings isn't
-//! judged either. The enumerations in [`TOLERATED`] take any value of their
+//! judged either. The enumerations in `TOLERATED` take any value of their
 //! base type. Pure functions only; the judge is in [`crate::checks`].
 
 use serde::Deserialize;
