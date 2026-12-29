@@ -222,6 +222,10 @@ The [worked example](#worked-example) produces this document.
 
 ## Using it in CI
 
+The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
+the reviewed baseline from its base commit. The [portable baseline proposal](portable-baselines.md)
+describes how a future release could reduce the information reviewers need to share.
+
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't
 write. This script assumes a reviewed `baseline.json` and a build with `compare` on your `PATH`.
