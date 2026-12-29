@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `lspcheck compare` catches new [failure causes](docs/regression-comparison.md#failure-causes)
+  in checks that already failed. J2 distinguishes duplicate, early and unrequested replies,
+  J5 records which JSON-RPC rules were broken, and K2 identifies the LSP method and message role.
+  Two older reports without causes still compare by verdict.
+
 ## 0.9.0 (2026-12-29)
 
 Run `lspcheck compare baseline.json current.json` to see which checks started failing, which were

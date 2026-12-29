@@ -95,6 +95,10 @@ lspcheck compare baseline.json current.json --json comparison.json --markdown su
 Save both reports with `--json` using the same lspcheck binary, profile and check selection. Review the
 baseline before trusting it. The comparison reads the files offline and matches checks by ID. A new
 `MUST` failure fails the job even if another check was fixed. A repeated failure counts as known.
+For J2, J5 and K2, reports from the development build also distinguish
+[failure causes](docs/regression-comparison.md#failure-causes).
+For example, a server that already sent duplicate replies can now fail CI for replying to an ID the
+client never sent. The v0.9.0 release compares verdicts only.
 Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
 
 Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing

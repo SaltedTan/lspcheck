@@ -27,6 +27,8 @@ The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with t
 Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
 v0.9.0 can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
 and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
+On the development branch, J2, J5 and K2 record [failure causes](regression-comparison.md#failure-causes)
+so a known failure can no longer hide a newly observed kind of violation of the same check.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -857,6 +859,11 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
+  J2 collects every unmatched reply it blames. An early reply remains early even if the request
+  gets a separate answer later. J5 inspects all independent fields of each rejected envelope. K2
+  records the role and method of each message with a validation failure before limiting the examples
+  shown in its detail. The comparator accepts only defined rule names and methods from the vendored
+  model. It never compares or reproduces the free-form detail.
 - Terminal summary in catalogue order, with counts and a line per check.
 - `--json`: a versioned report; `json_report` and `SCHEMA` in [src/report.rs](../src/report.rs) define its fields and
   schema identifier.

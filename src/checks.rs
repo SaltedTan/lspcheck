@@ -27,7 +27,7 @@ use crate::transcript;
 use crate::transport;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -303,6 +303,10 @@ pub struct CheckResult {
     pub id: &'static str,
     pub verdict: Verdict,
     pub detail: String,
+    /// Distinct violations observed across scenarios, independent of how
+    /// many examples fit in the detail. Empty for checks without codes.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub causes: BTreeSet<String>,
     /// The scenario the evidence came from, or "all" for cross-cutting checks.
     pub scenario: &'static str,
     /// For a failure because expected replies never arrived: each request's
@@ -1496,6 +1500,7 @@ fn result(scenario: &'static str, id: &str, verdict: Verdict, detail: impl Into<
         id: info(id).id,
         verdict,
         detail: detail.into(),
+        causes: BTreeSet::new(),
         scenario,
         absent_at: Vec::new(),
         absent_detail: None,
@@ -7738,26 +7743,38 @@ fn j2_blames(u: &Unmatched) -> bool {
 }
 
 fn describe_unmatched(u: &Unmatched) -> String {
-    if u.duplicate {
-        format!("a second response for id {}, whose request was already answered", u.id)
-    } else if u.early {
+    // An early reply may also have a matching answer later. It still
+    // arrived before the request, so isn't a second answer to it.
+    if u.early {
         format!("a response id {} read before its request was sent", u.id)
+    } else if u.duplicate {
+        format!("a second response for id {}, whose request was already answered", u.id)
     } else {
         format!("a response id {}, which lspcheck never sent", u.id)
     }
 }
 
 fn judge_j2(runs: &[ScenarioRun]) -> CheckResult {
+    let mut causes = BTreeSet::new();
     let failures = observed(runs)
         .filter_map(|(name, o)| {
-            let bad: Vec<&Unmatched> = o.unmatched.iter().filter(|u| j2_blames(u)).collect();
-            let first = bad.first()?;
-            let more = bad.len() - 1;
+            let mut bad = o.unmatched.iter().filter(|u| j2_blames(u)).inspect(|u| {
+                causes.insert(if u.early {
+                    "early-reply"
+                } else if u.duplicate {
+                    "duplicate-reply"
+                } else {
+                    "unsent-id"
+                });
+            });
+            let first = bad.next()?;
+            let more = bad.count();
             let tail = if more > 0 { format!(" (and {more} more)") } else { String::new() };
             Some(format!("in {name} at {} ms: {}{tail}", first.at.as_millis(), describe_unmatched(first)))
         })
         .collect();
-    let r = unless_unreadable(runs, cross("J2", runs, failures, "", true));
+    let mut r = unless_unreadable(runs, cross("J2", runs, failures, "", true));
+    r.causes = causes.into_iter().map(str::to_owned).collect();
     if r.verdict != Verdict::Pass {
         return r;
     }
@@ -7911,18 +7928,75 @@ fn envelope_problem(m: &Message) -> Option<String> {
     }
 }
 
+/// J5's detail stops at the first problem in a message. Collect independent
+/// violations from the original fields so fixing one doesn't expose another
+/// as apparently new. Only called for messages J5 already rejected.
+fn envelope_causes(value: &Value, causes: &mut BTreeSet<&'static str>) {
+    let Some(obj) = value.as_object() else {
+        causes.insert(if value.is_array() { "batch" } else { "non-object" });
+        return;
+    };
+    let integer = |v: &Value| v.as_number().and_then(message::integer_value).is_some_and(|n| i32::try_from(n).is_ok());
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        causes.insert("jsonrpc");
+    }
+    if let Some(method) = obj.get("method") {
+        if !method.is_string() {
+            causes.insert("method");
+        }
+        if obj.get("params").is_some_and(|p| !p.is_object() && !p.is_array()) {
+            causes.insert("params");
+        }
+        if let Some(id) = obj.get("id")
+            && !id.is_string()
+            && !integer(id)
+        {
+            causes.insert(match id {
+                Value::Null => "request-id-null",
+                Value::Number(_) => "request-id-range",
+                _ => "request-id-type",
+            });
+        }
+    } else if let Some(id) = obj.get("id") {
+        if !id.is_string() && !id.is_null() && !integer(id) {
+            causes.insert(if id.is_number() { "response-id-range" } else { "response-id-type" });
+        }
+        let result = obj.contains_key("result");
+        if let Some(error) = obj.get("error") {
+            if result {
+                causes.insert("result-and-error");
+            }
+            if !error.get("code").is_some_and(integer) {
+                causes.insert("error-code");
+            }
+            if !error.get("message").is_some_and(Value::is_string) {
+                causes.insert("error-message");
+            }
+        } else if !result {
+            causes.insert("missing-outcome");
+        }
+    } else {
+        causes.insert("missing-method-or-id");
+    }
+}
+
 fn judge_j5(runs: &[ScenarioRun]) -> CheckResult {
+    let mut causes = BTreeSet::new();
     let failures = observed(runs)
         .filter_map(|(name, o)| {
-            let bad: Vec<(Duration, String)> =
-                o.messages.iter().filter_map(|(at, m)| envelope_problem(m).map(|why| (*at, why))).collect();
-            let (at, why) = bad.first()?;
-            let more = bad.len() - 1;
+            let mut bad = o.messages.iter().filter_map(|(at, m)| {
+                let why = envelope_problem(m)?;
+                envelope_causes(&m.value, &mut causes);
+                Some((at, why))
+            });
+            let (at, why) = bad.next()?;
+            let more = bad.count();
             let tail = if more > 0 { format!(" (and {more} more)") } else { String::new() };
             Some(format!("in {name} at {} ms: {why}{tail}", at.as_millis()))
         })
         .collect();
-    let r = unless_unreadable(runs, cross("J5", runs, failures, "", true));
+    let mut r = unless_unreadable(runs, cross("J5", runs, failures, "", true));
+    r.causes = causes.into_iter().map(str::to_owned).collect();
     if r.verdict != Verdict::Pass {
         return r;
     }
@@ -8204,6 +8278,7 @@ fn judge_k2_within(runs: &[ScenarioRun], run_budget: usize) -> CheckResult {
     };
     let (mut count, mut named, mut too_large, mut over_run) = (0, Vec::new(), 0, 0);
     let mut validated = [0usize; 3];
+    let mut causes = BTreeSet::new();
     for ((name, at, s), found) in subjects.iter().zip(judged) {
         let found = match found {
             Ok(found) => found,
@@ -8217,7 +8292,18 @@ fn judge_k2_within(runs: &[ScenarioRun], run_budget: usize) -> CheckResult {
             }
         };
         validated[s.role as usize] += 1;
+        if found.is_empty() {
+            continue;
+        }
         count += found.count;
+        // k2_subject only admits methods from the vendored model. A path,
+        // array index or value within the message can be server-controlled.
+        let role = match s.role {
+            K2Role::Result => "result",
+            K2Role::Request => "request",
+            K2Role::Notification => "notification",
+        };
+        causes.insert(format!("{role}:{}", s.method));
         let what = match s.role {
             K2Role::Result => format!("the result of {}", s.method),
             K2Role::Request => format!("the server's {} request", s.method),
@@ -8245,7 +8331,9 @@ fn judge_k2_within(runs: &[ScenarioRun], run_budget: usize) -> CheckResult {
         let named: Vec<String> = named.into_iter().map(|(at, v)| format!("{at}, {v}")).collect();
         let more = count - named.len();
         let tail = if more > 0 { format!("; {more} more, repeating these or not named") } else { String::new() };
-        return result("all", "K2", Verdict::Fail, format!("{count} violation(s): {}{tail}", named.join("; ")));
+        let mut r = result("all", "K2", Verdict::Fail, format!("{count} violation(s): {}{tail}", named.join("; ")));
+        r.causes = causes;
+        return r;
     }
     let [results, requests, notifications] = validated;
     let detail = format!(
@@ -10899,9 +10987,71 @@ while (message := read()) is not None:
         assert!(!is_answer(&message(r#"{"jsonrpc":"2.0","method":"m"}"#)));
     }
 
+    fn j5_causes(value: Value) -> Vec<String> {
+        let mut run = observed_run("lifecycle", vec![], None);
+        run.observed.as_mut().unwrap().messages.push((Duration::ZERO, Message::classify(value)));
+        let result = judge_j5(&[run]);
+        assert_eq!(result.verdict, Verdict::Fail);
+        result.causes.into_iter().collect()
+    }
+
+    #[test]
+    fn j5_records_independent_violations_in_the_same_message() {
+        assert_eq!(
+            j5_causes(json!({"jsonrpc":"2.0","id":1,"error":{"code":"bad","message":7}})),
+            ["error-code", "error-message"]
+        );
+        assert_eq!(
+            j5_causes(json!({"jsonrpc":"2.0","id":false,"result":0,"error":{}})),
+            ["error-code", "error-message", "response-id-type", "result-and-error"]
+        );
+        assert_eq!(j5_causes(json!({"method":"m","id":null,"params":false})), ["jsonrpc", "params", "request-id-null"]);
+    }
+
+    #[test]
+    fn j5_error_code_cause_uses_the_lsp_range_on_both_sides_of_i64_max() {
+        for code in [i64::MAX as u64, i64::MAX as u64 + 1] {
+            assert_eq!(j5_causes(json!({"jsonrpc":"2.0","id":1,"error":{"code":code,"message":"x"}})), ["error-code"]);
+        }
+    }
+
+    #[test]
+    fn k2_causes_include_methods_beyond_the_detail_limit() {
+        let mut run = observed_run("lifecycle", vec![], None);
+        let o = run.observed.as_mut().unwrap();
+        for i in 0..K2_NAMED {
+            o.messages.push((
+                Duration::ZERO,
+                Message::classify(json!({
+                    "jsonrpc":"2.0", "method":"window/logMessage", "params":{"type": 90 + i, "message":"x"}
+                })),
+            ));
+        }
+        o.messages.push((
+            Duration::ZERO,
+            Message::classify(json!({
+                "jsonrpc":"2.0", "method":"workspace/configuration", "id":1, "params":{}
+            })),
+        ));
+        let result = judge_k2(&[run]);
+        assert_eq!(result.verdict, Verdict::Fail);
+        assert!(!result.detail.contains("workspace/configuration"));
+        assert_eq!(
+            result.causes.into_iter().collect::<Vec<_>>(),
+            ["notification:window/logMessage", "request:workspace/configuration"]
+        );
+    }
+
     #[test]
     fn j5_recognises_bad_envelopes() {
-        let bad = |s: &str| envelope_problem(&Message::parse(s.as_bytes()).unwrap());
+        let bad = |s: &str| {
+            let m = Message::parse(s.as_bytes()).unwrap();
+            let mut causes = BTreeSet::new();
+            envelope_causes(&m.value, &mut causes);
+            let problem = envelope_problem(&m);
+            assert_eq!(problem.is_some(), !causes.is_empty(), "{s}");
+            problem
+        };
         // Both or neither of result and error.
         assert!(bad(r#"{"jsonrpc":"2.0","id":1,"result":null,"error":{}}"#).is_some());
         assert!(bad(r#"{"jsonrpc":"2.0","id":1}"#).is_some());

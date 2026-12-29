@@ -140,7 +140,7 @@ pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRu
         .into_iter()
         .map(|r| {
             let c = checks::info(r.id);
-            json!({
+            let mut row = json!({
                 "id": r.id,
                 "area": c.area,
                 "basis": c.basis,
@@ -149,7 +149,11 @@ pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRu
                 "verdict": r.verdict,
                 "detail": r.detail,
                 "scenario": r.scenario,
-            })
+            });
+            if !r.causes.is_empty() {
+                row["causes"] = json!(r.causes);
+            }
+            row
         })
         .collect();
     let mutation = mutation(runs);
@@ -434,6 +438,7 @@ mod tests {
             id,
             verdict,
             detail: detail.into(),
+            causes: Default::default(),
             scenario: "test",
             absent_at: Vec::new(),
             absent_detail: None,
