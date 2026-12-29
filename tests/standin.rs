@@ -5806,11 +5806,19 @@ fn compare_rejects_bad_input_without_partial_results_or_private_values() {
     current["results"][0]["verdict"] = "fail".into();
     assert_eq!(compare_reports(&baseline, &current, &[]).0, 0);
     assert_eq!(compare_reports(&baseline, &current, &["--strict"]).0, 1);
+    let dir = tempfile::tempdir().unwrap();
+    let json = dir.path().join("diff.json");
+    let markdown = dir.path().join("diff.md");
     for basis in ["private-basis", "SHOULD"] {
         current["results"][1]["basis"] = basis.into();
-        let (status, out, err) = compare_reports(&baseline, &current, &["--strict"]);
+        let (status, out, err) = compare_reports(
+            &baseline,
+            &current,
+            &["--strict", "--json", json.to_str().unwrap(), "--markdown", markdown.to_str().unwrap()],
+        );
         assert_eq!(status, 2, "{out}\n{err}");
         assert!(out.is_empty(), "{out}");
+        assert!(!json.exists() && !markdown.exists());
         assert!(err.contains("lspcheck compare") && !err.contains("private"), "{err}");
     }
 }
@@ -5839,4 +5847,80 @@ fn compare_interrupted_last_mutation_case_in_both_directions() {
         assert!(out.to_lowercase().contains("incomplete"), "{out}");
         assert!(!out.contains(reason) && !err.contains(reason), "stop reason leaked:\n{out}\n{err}");
     }
+}
+
+#[test]
+fn compare_writes_both_formats_without_changing_the_terminal_or_leaking_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = dir.path().join("comparison.json");
+    let markdown = dir.path().join("summary.md");
+    let baseline = serde_json::json!({
+        "schema":"lspcheck-report-v1", "lspcheck":"private-version",
+        "results":[
+            {"id":"J2","basis":"MUST","verdict":"pass"},
+            {"id":"L3","basis":"POLICY","verdict":"fail"},
+            {"id":"L4","basis":"MUST","verdict":"pass"}
+        ]
+    });
+    let mut current = baseline.clone();
+    current["server"] = serde_json::json!(["server", "private-argument"]);
+    current["profile"] = "private-path".into();
+    current["results"][0]["verdict"] = "fail".into();
+    current["results"][0]["detail"] = "private-detail | @someone".into();
+    current["results"][1]["verdict"] = "pass".into();
+    let plain = compare_reports(&baseline, &current, &["--strict"]);
+    let with_files = compare_reports(
+        &baseline,
+        &current,
+        &["--strict", "--json", json.to_str().unwrap(), "--markdown", markdown.to_str().unwrap()],
+    );
+    assert_eq!(with_files, plain);
+    assert_eq!(with_files.0, 1);
+    let text = std::fs::read_to_string(json).unwrap();
+    let summary = std::fs::read_to_string(markdown).unwrap();
+    assert!(!text.contains("private") && !summary.contains("private"));
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "schema":"lspcheck-comparison-v1", "strict":true, "status":1, "incomplete":false,
+            "warnings":["server","profile"], "incomplete_runs":[],
+            "counts":{"regression":1,"fixed":1,"unchanged":1},
+            "results":[
+                {"id":"J2","basis":"MUST","before":"pass","after":"fail","change":"regression"},
+                {"id":"L3","basis":"POLICY","before":"fail","after":"pass","change":"fixed"},
+                {"id":"L4","basis":"MUST","before":"pass","after":"pass","change":"unchanged"}
+            ]
+        })
+    );
+    assert!(summary.contains("1 regression, 1 fixed, 1 unchanged"));
+    assert!(summary.contains("server command differs") && summary.contains("profile differs"));
+    assert!(summary.contains("| J2 | MUST | PASS | FAIL | regression |"));
+    assert!(summary.contains("| L3 | POLICY | FAIL | PASS | fixed |"));
+    assert!(!summary.contains("L4"));
+}
+
+#[test]
+fn compare_refuses_to_overwrite_inputs_or_other_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input.json");
+    let alias = dir.path().join("alias.md");
+    let data =
+        r#"{"schema":"lspcheck-report-v1","lspcheck":"1","results":[{"id":"A1","basis":"MUST","verdict":"pass"}]}"#;
+    std::fs::write(&path, data).unwrap();
+    std::fs::hard_link(&path, &alias).unwrap();
+    for (flag, output) in [("--json", &path), ("--markdown", &alias), ("--json", &dir.path().join("missing/out"))] {
+        let mut cmd = Command::new(LSPCHECK);
+        cmd.arg("compare").arg(&path).arg(&path).arg(flag).arg(output);
+        let out = output_with_watchdog(&mut cmd);
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(flag) && !err.contains(&*dir.path().to_string_lossy()), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), data);
+    }
+    let same = dir.path().join("same");
+    let mut cmd = Command::new(LSPCHECK);
+    cmd.arg("compare").arg(&path).arg(&path).arg("--json").arg(&same).arg("--markdown").arg(&same);
+    assert_eq!(output_with_watchdog(&mut cmd).status.code(), Some(2));
+    assert!(!same.exists());
 }

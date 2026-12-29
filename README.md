@@ -90,7 +90,7 @@ Build the current source with `cargo build --locked` for this command. The v0.8.
 reports but doesn't include `compare`.
 
 ```sh
-target/debug/lspcheck compare baseline.json current.json
+target/debug/lspcheck compare baseline.json current.json --json comparison.json --markdown summary.md
 ```
 
 Save both reports with `--json` using the same lspcheck binary, profile and check selection. Review the
@@ -98,8 +98,10 @@ baseline before trusting it. The comparison reads the files offline and matches 
 `MUST` failure fails the job even if another check was fixed. A repeated failure counts as known.
 Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
 
-See the [worked example and CI script](docs/regression-comparison.md) for how to handle a server run
-that exits 1, missing checks and incomplete reports.
+Both output flags are optional. Use fresh paths for comparisons. The JSON file records every check's
+before and after verdicts. The Markdown summary lists changes and errors and counts known failures.
+See the [worked example and CI script](docs/regression-comparison.md) for how to publish a GitHub step
+summary and preserve the comparison's exit status.
 
 ## Use
 
@@ -116,7 +118,7 @@ lspcheck list                            # every check, with its specification s
 
 `--json` writes a versioned machine-readable report, `--junit` a JUnit XML report for CI test tabs,
 and `--markdown` a summary table for a CI step summary. You can combine these flags when running checks.
-Report files are overwritten. A write failure prints a diagnostic and exits with status 2.
+A server run overwrites its report files. A write failure prints a diagnostic and exits with status 2.
 With `--transcripts`, terminal, JUnit and Markdown reports point to the evidence for failed or errored checks.
 See the [report format reference](docs/design.md#report) for verdict mappings, `--strict` in JUnit, escaping and
 transcript references.

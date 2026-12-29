@@ -25,7 +25,8 @@ when closing stdin to stop the server may have cut a frame short.
 The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
 The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
 Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
-Unreleased builds can [compare two saved reports](regression-comparison.md) for regressions and lost coverage.
+Unreleased builds can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
+and save the comparison as JSON or Markdown.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -846,11 +847,14 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [mutation reference](source-mutations.md#profile-schema) for validation.
 
 ## Report
-- [`lspcheck compare [--strict] BASELINE.json CURRENT.json`](regression-comparison.md) reads two reports
+- [`lspcheck compare [OPTIONS] BASELINE.json CURRENT.json`](regression-comparison.md) reads two reports
   offline before any server or runtime setup. [The comparator](../src/compare.rs) validates the recorded
   versions, check IDs, bases and mutation plans. It matches verdicts by ID and reports new failures,
   fixes and lost coverage in report order. Its exit status counts only new failures and blocks incomplete
-  comparisons. The report schema and the stock-server matrix's exact comparison stay independent of this command.
+  comparisons. The terminal, [`--json` and `--markdown`](regression-comparison.md#saving-a-comparison)
+  share one classification of every ID. The comparison JSON has its own schema. The server report schema
+  and the stock-server matrix's exact comparison stay independent of this command.
+  See the [release measurements and proposal for detecting different run inputs](comparison-inputs.md).
 - Terminal summary in catalogue order, with counts and a line per check.
 - `--json`: a versioned report; `json_report` and `SCHEMA` in [src/report.rs](../src/report.rs) define its fields and
   schema identifier.
