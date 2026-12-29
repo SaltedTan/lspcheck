@@ -489,6 +489,15 @@ macOS its process group is killed and the scenario's temporary workspace is remo
 descendants are terminated. A descendant that left the process group on Linux or macOS isn't killed, a workspace
 recreated by `replay` stays, and on Windows the temporary workspace stays.
 
+## Contributing
+
+Found a verdict that looks wrong? [Report it with a small example](https://github.com/SaltedTan/lspcheck/issues/new/choose).
+The [contributor guide](CONTRIBUTING.md) walks through a passing check and a failing one using the bundled
+server, then explains how to test a change and open a pull request.
+
+Please follow the [code of conduct](CODE_OF_CONDUCT.md). [Report vulnerabilities privately](SECURITY.md).
+Transcripts can contain complete files and settings. Check them before sharing an excerpt.
+
 ## Development
 
 ```sh

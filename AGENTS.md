@@ -79,6 +79,16 @@ Server authors will act on what lspcheck reports, so a wrong verdict is the wors
 - Reporting findings to other projects' servers, such as those in a CI matrix, is outward-facing: ask the maintainer
   first.
 
+## Pull requests
+
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md). Give the PR a short title such as `fix(session): preserve a late reply`
+  or `docs: explain the L3 example`.
+- Read [the PR template](.github/pull_request_template.md) before opening or updating a PR. Use its headings in
+  order and fill each section with concrete details, including evidence for verdict changes and any checks skipped.
+  Supply the complete body explicitly when using a CLI, API or automation that bypasses GitHub's default text.
+- Read back the published description and correct any missing sections. Keep the verification results current
+  when pushing follow-up changes. Keep private instructions, credentials and raw transcripts out of the PR.
+
 ## Releases
 
 `.github/workflows/release.yml` builds `lspcheck` for Linux (x86_64 and aarch64, static musl), macOS (x86_64 and

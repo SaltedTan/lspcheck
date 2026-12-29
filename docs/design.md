@@ -23,6 +23,7 @@ before `[client.capabilities]` is merged; and F1 is `ERROR`, not `FAIL`, on a fr
 a running server's stdin to stop it, not only once it has signalled it.
 [F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
 The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
+The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -922,7 +923,7 @@ No network access at runtime.
 - The [stock-server CI matrix](../ci/stock-servers/README.md) documents its baseline contract and update procedure.
   The [virgil-lsp profile](../examples/profiles/virgil-lsp.toml) exercises the packaged server and its analysis
   worker on a configured project.
-- Platforms: Linux and macOS required in CI; Windows built and tested, descendant checks there best effort at first.
+- CI runs the tests on Linux, macOS and Windows, including the [L9 descendant checks](#lifecycle).
 
 ## Milestones
 - **M0** repository, CI (fmt, clippy, test on Linux/macOS/Windows), transport + process + session, stand-in skeleton.
