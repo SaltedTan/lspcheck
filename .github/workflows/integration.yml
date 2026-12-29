@@ -1,0 +1,67 @@
+name: Integration
+
+# Every pull request reports one integration result. The changed paths decide
+# whether to run the stock-server matrix, the release dry run, both or neither.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      stock-servers: ${{ steps.changes.outputs.stock-servers }}
+      release: ${{ steps.changes.outputs.release }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The merge commit and both its parents.
+          fetch-depth: 2
+      - name: Test the integration scripts
+        run: python3 -I ci/integration/test_integration.py
+      - name: Select workflows for the changed files
+        id: changes
+        run: |
+          ci/integration/changes HEAD > "$RUNNER_TEMP/changes"
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/changes"
+
+  stock-servers:
+    needs: changes
+    if: needs.changes.outputs.stock-servers == 'true'
+    uses: ./.github/workflows/stock-servers.yml
+
+  release:
+    needs: changes
+    if: needs.changes.outputs.release == 'true'
+    uses: ./.github/workflows/release-build.yml
+
+  integration:
+    needs: [changes, stock-servers, release]
+    # A skipped required check counts as passed, so this job must always run.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the stock-server and release results
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          STOCK_NEEDED: ${{ needs.changes.outputs.stock-servers }}
+          STOCK_RESULT: ${{ needs.stock-servers.result }}
+          RELEASE_NEEDED: ${{ needs.changes.outputs.release }}
+          RELEASE_RESULT: ${{ needs.release.result }}
+        run: |
+          ci/integration/verdict "$CHANGES" \
+            stock-servers "$STOCK_NEEDED" "$STOCK_RESULT" \
+            release "$RELEASE_NEEDED" "$RELEASE_RESULT"

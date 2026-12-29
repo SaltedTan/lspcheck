@@ -6,6 +6,7 @@ For a new check or a change to what counts as failure, [discussing an example](h
 can help reviewers agree on the expected behaviour before you start coding.
 
 Read the [code of conduct](CODE_OF_CONDUCT.md). [Report security vulnerabilities privately](SECURITY.md).
+For a small first change, browse the [good first issues](https://github.com/SaltedTan/lspcheck/contribute).
 
 ## Report a problem
 
@@ -86,6 +87,11 @@ Use the [pull request template](.github/pull_request_template.md) even when subm
 Keep the three headings in order and fill in each section. One sentence per section is fine for a small change.
 Describe the reason, the effect on users or verdicts, any risks and what you verified. The description check
 runs again when you edit the PR body. You can fix it without pushing another commit.
+
+GitHub may ask a maintainer to approve the first workflow run from your fork. There is no need to push again.
+The `integration` check runs the [stock-server matrix](ci/stock-servers/README.md) for changes to the source,
+profiles, dependencies, toolchain or matrix itself. Changes to either release workflow also trigger a dry run
+that builds and checks the archives without publishing them. Documentation outside those paths skips both.
 
 Watch for review comments and failed checks. Push follow-up commits to the same branch. CI must pass before
 merge. The maintainer merges changes to workflows, dependencies and the pinned toolchain.

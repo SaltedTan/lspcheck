@@ -1,0 +1,41 @@
+#!/bin/sh
+# Copyright 2026 The lspcheck Authors.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage: ci/integration/changes MERGE_COMMIT
+#
+# Prints, as GITHUB_OUTPUT lines, whether a pull request's merge commit changes
+# anything the stock-server matrix or the release dry run depends on. Any error
+# exits nonzero, which fails the integration check.
+set -eu
+merge=$1
+# Without both parents (a checkout too shallow, or not a merge commit) there is
+# no base to compare with.
+base=$(git rev-parse --verify "$merge^1^{commit}")
+git rev-parse --verify "$merge^2^{commit}" > /dev/null
+
+# With --no-renames, a file moved out of a path counts as deleted from it.
+changed() {
+  name=$1
+  shift
+  status=0
+  git diff --quiet --no-renames "$base" "$merge" -- "$@" || status=$?
+  case $status in
+    0) echo "$name=false" ;;
+    1) echo "$name=true" ;;
+    *) exit "$status" ;;
+  esac
+}
+
+# The same paths as the push filter in .github/workflows/stock-servers.yml.
+changed stock-servers \
+  src \
+  Cargo.toml \
+  Cargo.lock \
+  rust-toolchain.toml \
+  examples/profiles \
+  ci/stock-servers \
+  .github/workflows/stock-servers.yml
+changed release \
+  .github/workflows/release.yml \
+  .github/workflows/release-build.yml

@@ -1,98 +1,33 @@
 # lspcheck
 
-lspcheck starts a language server and checks that it speaks the
-[Language Server Protocol](https://microsoft.github.io/language-server-protocol/) correctly. It checks message
-framing, JSON-RPC replies, the initialize/shutdown/exit lifecycle, document positions, request parameter handling,
-malformed JSON and large-document robustness, unusual request ids, whether what the server sends has the types the LSP
-meta-model gives it, and whether the server leaves processes behind. It
-works with any server that talks over stdio, whatever language it is written in, and needs no configuration; an
-optional [profile](#profiles) gives a server the project files and settings it needs.
+lspcheck starts a language server and checks how it speaks the
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/). It tests framing, JSON-RPC
+replies, document positions, startup and shutdown. It also looks for processes left behind after the server exits.
 
-Example output:
+[Install](#install) · [Quick start](#quick-start) · [Full example](#full-example) ·
+[Contributor guide](CONTRIBUTING.md) · [Good first issues](https://github.com/SaltedTan/lspcheck/contribute)
+
+## Quick start
+
+[Install lspcheck](#install) and put your language server on your `PATH`. Pass the command you use to start
+the server over stdio after `--`. For example, with basedpyright installed, try two startup checks.
 
 ```console
-$ lspcheck -- basedpyright-langserver --stdio
+$ lspcheck --only L1,L2 -- basedpyright-langserver --stdio
 lspcheck 0.7.1 — basedpyright-langserver --stdio
-  PASS  F1  MUST    Every byte on stdout belongs to a well-formed frame
-  PASS  F2  MUST    Content-Length counts the body's bytes, not its characters
-  PASS  F3  MUST    Input split across writes, down to single header bytes, is read
-  PASS  F4  MUST    Several frames in one write are all read
-  PASS  F5  MUST    Input with 2-, 3- and 4-byte UTF-8 characters keeps the stream in step
-  PASS  F6  MUST    A Content-Type header with charset=utf-8 from the client is accepted
-  PASS  F7  SHOULD  The legacy charset=utf8 spelling from the client is accepted
-  PASS  F8  SHOULD  A Content-Type the server sends declares UTF-8
-  PASS  J1  MUST    A reply keeps its request's id: a number stays a number, exactly
-  PASS  J2  MUST    Exactly one response per request: none duplicated or unasked
-  PASS  J3  MUST    Notifications get no response, including unknown and $/ ones
-                     no response answered a notification
-  PASS  J4  MUST    An unknown request gets MethodNotFound (-32601), including a $/ request
-  PASS  J5  MUST    Envelopes are well formed: jsonrpc 2.0, one of result/error, an integer code
-  PASS  J6  MUST    Concurrent requests are each answered with the right id
-  PASS  J7  MUST    The server's own requests don't reuse an unanswered id, and it keeps serving after they are answered
-                     24 server request(s), no unanswered id reused; the server answered lspcheck's later requests after 20 of lspcheck's answers
   FAIL  L1  SHOULD  Before initialize, a request gets ServerNotInitialized (-32002) and a notification no reply
                      got result "[]" instead of ServerNotInitialized
   PASS  L2  MUST    initialize returns capabilities and an offered position encoding
-  FAIL  L3  POLICY  A second initialize gets an error and the server keeps serving
-                     a second initialize got result "{\"capabilities\":{\"textDocumentSync\":{\"willSave\":true,\"change\":2,\"openClose\":true"… instead of an error
-  PASS  L4  MUST    shutdown returns null (or an error) and the server keeps running until exit
-  FAIL  L5  SHOULD  A request after shutdown gets InvalidRequest (-32600)
-                     a request after shutdown got result "[]" instead of InvalidRequest
-  PASS  L6  SHOULD  exit after shutdown ends the process with status 0
-  PASS  L7  SHOULD  exit without shutdown ends the process with status 1
-  PASS  L8  POLICY  End of input without exit ends the process
-  PASS  L9  POLICY  No descendant process outlives the server
-  PASS  C1  MUST    A cancelled request still gets exactly one response
-                     workspace/symbol (the server advertises workspaceSymbolProvider): answered with a result, and only once
-  PASS  C2  MUST    Cancelling an unknown or finished request produces nothing
-                     cancelling an id never sent and a finished request drew no reply, and the server kept serving
-  PASS  C3  MUST    No response to $/cancelRequest itself
-                     no response answered a $/cancelRequest notification
-  PASS  D1  MUST    Positions fall on character boundaries of the text, in the negotiated encoding
-                     12 informative position(s) on character boundaries, counted in UTF-16 code units; 58 position(s) seen in the opened document, 0 past the end of a line, 0 on a line it doesn't have, 0 in other documents
-  PASS  D2  MUST    A diagnostics version is one the document had when the notification was read
-                     3 versioned diagnostics notification(s) named a version lspcheck had sent
-  PASS  D3  MUST    After a didChange, positions refer to the changed text
-                     5 informative position(s) on character boundaries after the change, counted in UTF-16 code units; 14 position(s) read after the change
-  PASS  D4  POLICY  A request about a document that isn't open gets a response, and the server keeps serving
-                     all three answered: the closed document got result (empty); the never-opened document got result (empty); the plain request got error -32601
-  PASS  D5  MUST    Lines are split at \n, \r\n and \r
-                     3 informative position(s) on character boundaries about the line-ending document, counted in UTF-16 code units; 32 position(s) about it
-  SKIP  D6  MUST    A selectionRange result has one entry per position, each range contains its position, and each parent contains its child
-                     the server advertises no selectionRangeProvider, so lspcheck sends no selectionRange request
-  PASS  K1  MUST    An advertised request, sent with valid parameters about an open document, isn't answered with MethodNotFound (-32601)
-                     34 request(s) for 16 advertised method(s) were answered, none with MethodNotFound
-  PASS  K2  MUST    What the server sends validates against the LSP 3.17 meta-model: results, and its requests' and notifications' params
-                     74 result(s), 49 server request(s) and 115 notification(s) were of their types
-  PASS  R1  POLICY  A well-framed body that isn't JSON gets ParseError (-32700) with id null or is ignored, and the server keeps serving
-                     the server returned 1 ParseError (-32700) response(s) with id null and answered a later plain request
-  FAIL  R2  POLICY  A request with parameters of the wrong types gets an error response (InvalidParams preferred), and the server keeps serving
-                     textDocument/hover returned a result for parameters of the wrong types: "null"
-  PASS  R3  POLICY  A large document (default 4 MiB, configurable) is accepted or refused without the server failing
-                     answered a plain request after 0.012 s following didOpen of a 4 MiB document
-  PASS  R4  POLICY  Unusual but valid request ids round-trip exactly: 0, negative, the 32-bit extremes, an empty string, a long string, a non-ASCII string
-                     all 8 requests got responses with their exact ids
-  SKIP  M1  POLICY  The server doesn't exit, or close its output, while its source is mutated or being restored
-                     mutation is off; pass --mutate
-  SKIP  M2  POLICY  Every request about a mutated document gets a response (any result or error) within --timeout
-                     mutation is off; pass --mutate
-  SKIP  M3  POLICY  Once the clean text is restored, the server's answers about it return to those it gave before the mutations
-                     mutation is off; pass --mutate
-42 checks: 34 pass, 4 fail (0 MUST, 2 SHOULD, 2 POLICY), 4 skipped, 0 not exercised, 0 errors
+2 checks: 1 pass, 1 fail (0 MUST, 1 SHOULD, 0 POLICY), 0 skipped, 0 not exercised, 0 errors
 ```
 
-lspcheck is early: its checks cover framing, JSON-RPC correlation, the lifecycle, cancellation, document positions,
-advertised capabilities, message types, and parameter, malformed-body, large-document and request-id robustness.
-The [capabilities and robustness reference](docs/design.md#capabilities-and-robustness) explains the K1, K2 and R
-checks' verdict rules. M1 to M3 belong to [seeded source mutation](docs/source-mutations.md), which is
-experimental: without `--mutate` they are `SKIP`, which doesn't affect the exit status.
-[The design](docs/design.md) lists the rest, which cover framing edge cases, request ids, documents and robustness.
+Here the server returned a result before `initialize`. L1 is a recommendation, so this run exits with
+status 0. Add `--strict` to make that failure count in CI. Remove `--only L1,L2` to run the
+[full set of default checks](#full-example).
 
-## What it doesn't do
-
-lspcheck doesn't certify a server or award a badge. It doesn't judge whether answers are *right* (whether a hover is
-accurate, or a definition points to the right place), because that needs knowledge of the language. It isn't a fuzzer
-and doesn't test editors or clients. Every result says which rule it checks and how strong that rule is.
+If your server needs project files or settings, try an [example profile](examples/profiles/README.md).
+You can also [try a passing and a failing check](CONTRIBUTING.md#run-your-first-check) with the bundled
+test server.
 
 ## Install
 
@@ -467,6 +402,91 @@ not leaving child processes behind.
 Some servers refuse to initialize without project files or settings. lspcheck reports that as `ERROR`, with the
 server's message, rather than as a failure; a [profile](#profiles) can give the server what it needs.
 
+### Full example
+
+This run used basedpyright 1.40.2. Request counts and timings can vary between runs.
+
+```console
+$ lspcheck -- basedpyright-langserver --stdio
+lspcheck 0.7.1 — basedpyright-langserver --stdio
+  PASS  F1  MUST    Every byte on stdout belongs to a well-formed frame
+  PASS  F2  MUST    Content-Length counts the body's bytes, not its characters
+  PASS  F3  MUST    Input split across writes, down to single header bytes, is read
+  PASS  F4  MUST    Several frames in one write are all read
+  PASS  F5  MUST    Input with 2-, 3- and 4-byte UTF-8 characters keeps the stream in step
+  PASS  F6  MUST    A Content-Type header with charset=utf-8 from the client is accepted
+  PASS  F7  SHOULD  The legacy charset=utf8 spelling from the client is accepted
+  PASS  F8  SHOULD  A Content-Type the server sends declares UTF-8
+  PASS  J1  MUST    A reply keeps its request's id: a number stays a number, exactly
+  PASS  J2  MUST    Exactly one response per request: none duplicated or unasked
+  PASS  J3  MUST    Notifications get no response, including unknown and $/ ones
+                     no response answered a notification
+  PASS  J4  MUST    An unknown request gets MethodNotFound (-32601), including a $/ request
+  PASS  J5  MUST    Envelopes are well formed: jsonrpc 2.0, one of result/error, an integer code
+  PASS  J6  MUST    Concurrent requests are each answered with the right id
+  PASS  J7  MUST    The server's own requests don't reuse an unanswered id, and it keeps serving after they are answered
+                     56 server request(s), no unanswered id reused; the server answered lspcheck's later requests after 46 of lspcheck's answers
+  FAIL  L1  SHOULD  Before initialize, a request gets ServerNotInitialized (-32002) and a notification no reply
+                     got result "[]" instead of ServerNotInitialized
+  PASS  L2  MUST    initialize returns capabilities and an offered position encoding
+  FAIL  L3  POLICY  A second initialize gets an error and the server keeps serving
+                     a second initialize got result "{\"capabilities\":{\"textDocumentSync\":{\"willSave\":true,\"change\":2,\"openClose\":true"… instead of an error
+  PASS  L4  MUST    shutdown returns null (or an error) and the server keeps running until exit
+  FAIL  L5  SHOULD  A request after shutdown gets InvalidRequest (-32600)
+                     a request after shutdown got result "[]" instead of InvalidRequest
+  PASS  L6  SHOULD  exit after shutdown ends the process with status 0
+  PASS  L7  SHOULD  exit without shutdown ends the process with status 1
+  PASS  L8  POLICY  End of input without exit ends the process
+  PASS  L9  POLICY  No descendant process outlives the server
+  PASS  C1  MUST    A cancelled request still gets exactly one response
+                     workspace/symbol (the server advertises workspaceSymbolProvider): answered with a result, and only once
+  PASS  C2  MUST    Cancelling an unknown or finished request produces nothing
+                     cancelling an id never sent and a finished request drew no reply, and the server kept serving
+  PASS  C3  MUST    No response to $/cancelRequest itself
+                     no response answered a $/cancelRequest notification
+  PASS  D1  MUST    Positions fall on character boundaries of the text, in the negotiated encoding
+                     12 informative position(s) on character boundaries, counted in UTF-16 code units; 58 position(s) seen in the opened document, 0 past the end of a line, 0 on a line it doesn't have, 0 in other documents
+  PASS  D2  MUST    A diagnostics version is one the document had when the notification was read
+                     3 versioned diagnostics notification(s) named a version lspcheck had sent
+  PASS  D3  MUST    After a didChange, positions refer to the changed text
+                     5 informative position(s) on character boundaries after the change, counted in UTF-16 code units; 14 position(s) read after the change
+  PASS  D4  POLICY  A request about a document that isn't open gets a response, and the server keeps serving
+                     all three answered: the closed document got result (empty); the never-opened document got result (empty); the plain request got error -32601
+  PASS  D5  MUST    Lines are split at \n, \r\n and \r
+                     3 informative position(s) on character boundaries about the line-ending document, counted in UTF-16 code units; 32 position(s) about it
+  SKIP  D6  MUST    A selectionRange result has one entry per position, each range contains its position, and each parent contains its child
+                     the server advertises no selectionRangeProvider, so lspcheck sends no selectionRange request
+  PASS  K1  MUST    An advertised request, sent with valid parameters about an open document, isn't answered with MethodNotFound (-32601)
+                     41 request(s) for 17 advertised method(s) were answered, none with MethodNotFound
+  PASS  K2  MUST    What the server sends validates against the LSP 3.17 meta-model: results, and its requests' and notifications' params
+                     76 result(s), 56 server request(s) and 147 notification(s) were of their types
+  PASS  R1  POLICY  A well-framed body that isn't JSON gets ParseError (-32700) with id null or is ignored, and the server keeps serving
+                     the server ignored the non-JSON body and answered a later plain request
+  FAIL  R2  POLICY  A request with parameters of the wrong types gets an error response (InvalidParams preferred), and the server keeps serving
+                     textDocument/hover returned a result for parameters of the wrong types: "null"
+  PASS  R3  POLICY  A large document (default 4 MiB, configurable) is accepted or refused without the server failing
+                     answered a plain request after 0.004 s following didOpen of a 4 MiB document
+  PASS  R4  POLICY  Unusual but valid request ids round-trip exactly: 0, negative, the 32-bit extremes, an empty string, a long string, a non-ASCII string
+                     all 8 requests got responses with their exact ids
+  SKIP  M1  POLICY  The server doesn't exit, or close its output, while its source is mutated or being restored
+                     mutation is off; pass --mutate
+  SKIP  M2  POLICY  Every request about a mutated document gets a response (any result or error) within --timeout
+                     mutation is off; pass --mutate
+  SKIP  M3  POLICY  Once the clean text is restored, the server's answers about it return to those it gave before the mutations
+                     mutation is off; pass --mutate
+42 checks: 34 pass, 4 fail (0 MUST, 2 SHOULD, 2 POLICY), 4 skipped, 0 not exercised, 0 errors
+```
+
+[The check catalogue](docs/design.md#check-catalogue) explains the evidence behind each verdict.
+M1 to M3 exercise [seeded source mutation](docs/source-mutations.md), an experimental scenario.
+Without `--mutate`, they report `SKIP` and leave the exit status unchanged.
+
+## What it doesn't do
+
+lspcheck doesn't certify a server or award a badge. It doesn't judge whether answers are *right* (whether a hover is
+accurate, or a definition points to the right place), because that needs knowledge of the language. It isn't a fuzzer
+and doesn't test editors or clients. Every result says which rule it checks and how strong that rule is.
+
 ## Platforms
 
 lspcheck runs on Linux, macOS and Windows. L9 finds the server's leftover processes through its process group on Linux
@@ -490,6 +510,9 @@ descendants are terminated. A descendant that left the process group on Linux or
 recreated by `replay` stays, and on Windows the temporary workspace stays.
 
 ## Contributing
+
+Browse the [good first issues](https://github.com/SaltedTan/lspcheck/contribute) for small documentation,
+profile and test changes. Each issue explains how to check your work.
 
 Found a verdict that looks wrong? [Report it with a small example](https://github.com/SaltedTan/lspcheck/issues/new/choose).
 The [contributor guide](CONTRIBUTING.md) walks through a passing check and a failing one using the bundled

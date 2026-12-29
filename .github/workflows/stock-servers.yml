@@ -3,8 +3,12 @@
 name: Stock servers
 
 on:
-  pull_request:
-    paths: &paths
+  # integration.yml calls this for pull requests that change the paths below;
+  # keep them in step with ci/integration/changes.
+  workflow_call:
+  push:
+    branches: [main]
+    paths:
       - "src/**"
       - "Cargo.toml"
       - "Cargo.lock"
@@ -12,9 +16,6 @@ on:
       - "examples/profiles/**"
       - "ci/stock-servers/**"
       - ".github/workflows/stock-servers.yml"
-  push:
-    branches: [main]
-    paths: *paths
   schedule:
     # Weekly, so a change in the runner image (Go, Rust, Node) shows up.
     - cron: "23 17 * * 0"
