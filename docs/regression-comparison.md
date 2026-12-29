@@ -140,6 +140,7 @@ the bug or establish that the previous one was fixed.
 | --- | --- |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
+| K1 (development build) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
 
 When both verdicts are `FAIL`, any cause absent from the baseline counts as one **new failure** for
@@ -151,6 +152,42 @@ Two reports without causes compare by verdict, as in v0.9.0. If only the current
 the comparison warns once (`causes`) and keeps the verdict-only result. If only the baseline failure
 has codes, the comparison reports **lost** coverage. An empty list, a duplicate, an unrecognised code
 or a code on a result other than `FAIL` makes the report invalid. The same-version rule still applies.
+
+## K1 method coverage
+
+The development build compares the methods K1 judged. Suppose a server already fails K1 for
+`textDocument/documentColor`. If it starts returning `MethodNotFound` for completion too, the comparison
+exits 1 with either a full report or a portable baseline.
+
+```console
+NEW FAILURE  K1   MUST    FAIL -> FAIL (new: textDocument/completion)
+1 new failure
+```
+
+A server can also stop advertising completion. If both builds pass K1 on the remaining methods,
+the comparison exits 0 even with `--strict`.
+
+```console
+CHANGED      K1   MUST    PASS -> PASS (lost coverage: textDocument/completion)
+1 changed
+```
+
+The `methods` array on K1 lists each method once, in sorted order. A method counts when the
+capabilities scenario judged at least one answer, including an error. Unsent and unanswered requests
+and replies excused because the server may have withdrawn a capability don't count. Check the original
+reports for the reason coverage changed. If K1 stops judging **all** methods and goes from `PASS` or
+`FAIL` to `N/E`, the comparison still reports **lost** coverage for the check and exits 2 in isolation.
+
+K1 records an empty array for `N/E` and omits the field on `SKIP` and `ERROR`. When comparing two
+`PASS`, `FAIL` or `N/E` results, a missing array on just one side produces a warning (`k1-methods`).
+The comparison lists gains and losses only when both sides recorded coverage. A known failure with
+changed coverage still appears in the terminal and Markdown summary.
+
+A `FAIL` to `PASS` transition counts as **fixed** only when the baseline identifies the failing methods
+and K1 judged all of them again. Otherwise it counts as **changed**. The same caution applies when
+the baseline records `mutation_failure: true`. Mutation adds failing methods to `causes`, but its sample
+of requests varies with the edits and does not contribute to `methods`. A passing run on the original
+document cannot verify a fix for the mutated document. Check the mutation cases separately.
 
 ## Verdict rules
 
@@ -169,12 +206,13 @@ as can happen with `--only`. A profile skip produces an explicit `SKIP` row.
 - **Regression** requires a previous pass. A **new failure** without a previous judgement has the same
   effect on CI, but can't establish when the rule was first broken. A failure or error on a newly added
   ID carries an `(added)` marker. Each row counts once.
-- **Fixed** requires a previous failure and a current pass. **Lost** means the check stopped producing a
-  verdict or stopped recording causes for a repeated failure. **Removed** means the current
-  report omitted a baseline check entirely.
+- **Fixed** requires a previous failure and a current pass. For K1, [method coverage](#k1-method-coverage)
+  can make a pass after a failure or another pass count as **changed** instead.
+- **Lost** means the check stopped producing a verdict or stopped recording causes for a repeated
+  failure. **Removed** means the current report omitted a baseline check entirely.
   Both require attention, including when someone narrowed `--only`.
-- **Gained** means an unjudged check now passes. **Changed** means the evidence changed without a pass
-  or failure. Neither counts as a fix. Every current **Error** remains inconclusive, even a repeated one.
+- **Gained** means an unjudged check now passes. **Changed** means the evidence changed without
+  establishing a fix or a new failure. Every current **Error** remains inconclusive, even a repeated one.
 
 The command prints changed rows and current errors in current report order, then removed IDs in baseline
 order. It counts unchanged checks and known failures separately. Row order, timings, descriptions and
@@ -236,10 +274,12 @@ The [worked example](#worked-example) produces this document.
   The code `inputs` means the settings couldn't be compared. The code `causes` means a repeated
   failure has causes only in the current report. The code `l9-allowlist` means L9 changed
   while both runs used an allowlist. It makes no claim about whether the allowed names changed.
+  The code `k1-methods` means only one result recorded K1 method coverage.
 - `results` includes every ID in current order, then removed IDs in baseline order. An absent verdict
   is JSON `null`. Each `change` follows the [verdict rules](#verdict-rules) and is one of `regression`,
   `new-failure`, `fixed`, `known-failure`, `error`, `lost`, `removed`, `gained`, `added`, `changed` or `unchanged`.
   A `new-failure` on a check that already failed includes `new_causes`, a sorted list of the additional codes.
+  K1 can include sorted `gained_methods` and `lost_methods` lists. Empty lists are omitted.
   `counts` uses the same names and omits zeros.
 
 ## Using it in CI

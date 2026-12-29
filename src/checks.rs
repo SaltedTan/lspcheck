@@ -10,7 +10,7 @@
 //! missing reply inconclusive when it could have held that reply; a rule
 //! lspcheck directly saw broken remains a failure.
 
-use crate::capabilities::{self, Judgement, Spot};
+use crate::capabilities::{self, Evidence, Judgement, Spot};
 use crate::documents::{self, Change, OpenDoc, Published, Source, SyncKind, Version};
 use crate::message::{self, Id, Kind, Message, Outcome, codes};
 use crate::metamodel::{self, TooLarge};
@@ -307,6 +307,13 @@ pub struct CheckResult {
     /// many examples fit in the detail. Empty for checks without codes.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub causes: BTreeSet<String>,
+    /// For K1: the methods its own scenario judged. The mutation scenario's
+    /// sample isn't counted. The JSON report says when it is given.
+    #[serde(skip)]
+    pub methods: BTreeSet<&'static str>,
+    /// An ordinary K1 answer cannot establish a fix for a mutation failure.
+    #[serde(skip)]
+    pub mutation_failure: bool,
     /// The scenario the evidence came from, or "all" for cross-cutting checks.
     pub scenario: &'static str,
     /// For a failure because expected replies never arrived: each request's
@@ -1247,8 +1254,9 @@ fn unseen_l2(runs: &mut [ScenarioRun]) {
 /// Folds the mutation scenario's verdict for each check it extends into the
 /// one the check's own scenario gives: the higher-ranked verdict wins (the
 /// own scenario's on a tie), with the scenario it came from, and the detail
-/// gives both, each with its scenario. A check whose own scenario didn't
-/// judge it keeps the mutation scenario's verdict as it is.
+/// gives both, each with its scenario. For K1, keep causes from both runs
+/// and method coverage from the capabilities scenario, whichever wins.
+/// A check whose own scenario didn't judge it keeps the mutation verdict.
 fn combine_extended(runs: &mut [ScenarioRun]) {
     let Some(m) = runs.iter().position(|r| r.name == MUTATION) else { return };
     for id in EXTENDED {
@@ -1268,7 +1276,10 @@ fn combine_extended(runs: &mut [ScenarioRun]) {
             let detail = if r.detail.is_empty() { String::new() } else { format!(": {}", r.detail) };
             format!("{} in the {} scenario{detail}", r.verdict.label(), r.scenario)
         };
-        let combined = result(winner.scenario, id, winner.verdict, format!("{}; {}", part(winner), part(other)));
+        let mut combined = result(winner.scenario, id, winner.verdict, format!("{}; {}", part(winner), part(other)));
+        combined.causes = own.causes.union(&theirs.causes).cloned().collect();
+        combined.methods = own.methods.clone();
+        combined.mutation_failure = theirs.mutation_failure;
         runs[o].results[j] = combined;
     }
 }
@@ -1404,13 +1415,14 @@ async fn run_session(
         m.messages = server_messages(&finish.messages, from..m.shutdown_at.unwrap_or(stopping), &m.case_times);
     }
     if let (Some(K1Pending::Mutation { asked, withdrawable }), Some(m)) = (&k1_pending, &mut mutation) {
-        let troubles = k1_not_found(asked, withdrawable, &finish).0.into_iter().filter_map(|(_, _, label, case)| {
-            case.map(|case| Trouble::new(case, "K1", Verdict::Fail, mutation_k1_method(label)))
-        });
+        let troubles = k1_not_found(asked, withdrawable, &finish)
+            .0
+            .into_iter()
+            .filter_map(|a| a.case.map(|case| Trouble::new(case, "K1", Verdict::Fail, a.method)));
         m.troubles.extend(troubles);
     }
     if let Some(pending) = k1_pending
-        && let Some(judgement) = judge_k1(pending, &finish)
+        && let Some((judgement, evidence)) = judge_k1(pending, &finish)
     {
         let (verdict, detail) = match judgement {
             Judgement::Fail(detail) => (Verdict::Fail, detail),
@@ -1418,7 +1430,11 @@ async fn run_session(
             Judgement::NotExercised(detail) => (Verdict::NotExercised, detail),
             Judgement::Pass(detail) => (Verdict::Pass, detail),
         };
-        results.push(result(name, "K1", verdict, detail));
+        let mut r = result(name, "K1", verdict, detail);
+        r.causes = evidence.not_found.into_iter().map(str::to_owned).collect();
+        r.methods = evidence.judged;
+        r.mutation_failure = name == MUTATION && verdict == Verdict::Fail;
+        results.push(r);
     }
     for id in scenario.checks {
         if !results.iter().any(|r| r.id == *id) {
@@ -1501,6 +1517,8 @@ fn result(scenario: &'static str, id: &str, verdict: Verdict, detail: impl Into<
         verdict,
         detail: detail.into(),
         causes: BTreeSet::new(),
+        methods: BTreeSet::new(),
+        mutation_failure: false,
         scenario,
         absent_at: Vec::new(),
         absent_detail: None,
@@ -2992,9 +3010,11 @@ async fn capabilities_scenario(ctx: &mut Ctx<'_>) {
     leave(ctx).await;
 }
 
-fn judge_k1(pending: K1Pending, finish: &Finish) -> Option<Judgement> {
+/// K1's verdict in one scenario, and what its requests showed by method. For
+/// the mutation scenario, which K1 only samples, that is the failures alone.
+fn judge_k1(pending: K1Pending, finish: &Finish) -> Option<(Judgement, Evidence)> {
     match pending {
-        K1Pending::Judged(judgement) => Some(judgement),
+        K1Pending::Judged(judgement) => Some((judgement, Evidence::default())),
         K1Pending::Sent { mut asked, notes, withdrawable } => {
             for a in &mut asked {
                 let Some(id) = &a.id else { continue };
@@ -3024,37 +3044,39 @@ fn judge_k1(pending: K1Pending, finish: &Finish) -> Option<Judgement> {
                 .filter(|(_, id)| asked.iter().any(|a| a.id.as_ref() == Some(id)))
                 .map(|(at, _)| *at)
                 .min();
+            let evidence = Evidence::new(asked.iter().map(|a| (a.method, &a.outcome)));
             let asked: Vec<(String, capabilities::Outcome)> = asked.into_iter().map(|a| (a.label, a.outcome)).collect();
-            match capabilities::judge(&asked, &notes) {
+            let judgement = match capabilities::judge(&asked, &notes) {
                 Judgement::Pass(detail) => {
                     match first_sent.and_then(|from| finish.missed_output_within(from, Duration::MAX)) {
-                        Some(why) => Some(Judgement::Error(format!(
+                        Some(why) => Judgement::Error(format!(
                             "inconclusive, because {why}: a MethodNotFound for one of K1's requests may have been in \
                              output lspcheck didn't see ({detail})"
-                        ))),
-                        None => Some(Judgement::Pass(detail)),
+                        )),
+                        None => Judgement::Pass(detail),
                     }
                 }
-                judgement => Some(judgement),
-            }
+                judgement => judgement,
+            };
+            Some((judgement, evidence))
         }
         K1Pending::Mutation { asked, withdrawable } => {
             // Only requests lspcheck wrote whole are K1's: a write that
             // failed part way asked the server nothing it must answer.
             let sent: HashSet<&Id> = finish.sent.iter().map(|(_, id)| id).collect();
-            let asked: Vec<_> = asked.into_iter().filter(|(id, ..)| sent.contains(id)).collect();
+            let asked: Vec<_> = asked.into_iter().filter(|a| sent.contains(&a.id)).collect();
             let (not_found, excused) = k1_not_found(&asked, &withdrawable, finish);
             // Each method excused, once, and how many requests it took.
             let withdrawn = (!excused.is_empty()).then(|| {
                 let each: Vec<(&str, &capabilities::Excuse)> =
-                    excused.iter().map(|((_, _, label, _), excuse)| (mutation_k1_method(label), excuse)).collect();
+                    excused.iter().map(|(a, excuse)| (a.method, excuse)).collect();
                 format!("{} ({} request(s))", capabilities::excused_notes(&each).join("; "), excused.len())
             });
             if not_found.is_empty() {
                 // As in the capabilities scenario, output missed after the
                 // first request was sent may have held a MethodNotFound, for
                 // a request whose MethodNotFound wasn't already excused.
-                let first_sent = asked.iter().map(|(_, at, ..)| *at).min()?;
+                let first_sent = asked.iter().map(|a| a.at).min()?;
                 let open = excused.len() < asked.len();
                 let missed = open.then(|| finish.missed_output_within(first_sent, Duration::MAX)).flatten().map(|why| {
                     let mut detail = format!(
@@ -3068,12 +3090,12 @@ fn judge_k1(pending: K1Pending, finish: &Finish) -> Option<Judgement> {
                     Judgement::Error(detail)
                 });
                 // An excused MethodNotFound judges nothing, but name it.
-                return missed.or(withdrawn.map(Judgement::NotExercised));
+                return missed.or(withdrawn.map(Judgement::NotExercised)).map(|j| (j, Evidence::default()));
             }
             let n = not_found.len();
             let more = n.saturating_sub(K1_NAMED);
             let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
-            let named: Vec<_> = not_found.iter().take(K1_NAMED).map(|(_, _, label, _)| label.as_str()).collect();
+            let named: Vec<_> = not_found.iter().take(K1_NAMED).map(|a| a.label.as_str()).collect();
             let mut detail = format!(
                 "MethodNotFound (-32601) for {n} advertised request(s) about the mutated documents: {}{tail}",
                 named.join(", ")
@@ -3081,18 +3103,23 @@ fn judge_k1(pending: K1Pending, finish: &Finish) -> Option<Judgement> {
             if let Some(note) = withdrawn {
                 detail = format!("{detail}; {note}");
             }
-            Some(Judgement::Fail(detail))
+            // Every method, not only those the detail names.
+            let not_found = not_found.iter().map(|a| a.method).collect();
+            Some((Judgement::Fail(detail), Evidence { not_found, ..Evidence::default() }))
         }
     }
 }
 
-/// A mutation K1 request: its id, when it was sent, its label (the method,
-/// then " in " and where) and its case.
-type MutationAsked = (Id, Duration, String, Option<u64>);
-
-/// The method of a mutation K1 label: the method, then " in " and where.
-fn mutation_k1_method(label: &str) -> &str {
-    label.split_once(" in ").map_or(label, |(method, _)| method)
+/// A mutation K1 request.
+#[derive(Debug, Clone)]
+struct MutationAsked {
+    id: Id,
+    /// When it was sent.
+    at: Duration,
+    method: &'static str,
+    /// The method, then " in " and where.
+    label: String,
+    case: Option<u64>,
 }
 
 /// The mutation scenario's requests answered with MethodNotFound, read at
@@ -3103,11 +3130,11 @@ fn k1_not_found<'a>(
     withdrawable: &Withdrawable,
     finish: &Finish,
 ) -> (Vec<&'a MutationAsked>, Vec<(&'a MutationAsked, capabilities::Excuse)>) {
-    let by_id: HashMap<_, _> = asked.iter().enumerate().map(|(i, (id, ..))| (id, i)).collect();
+    let by_id: HashMap<_, _> = asked.iter().enumerate().map(|(i, a)| (&a.id, i)).collect();
     let mut first: Vec<Option<usize>> = vec![None; asked.len()];
     for (n, (at, m)) in finish.messages.iter().enumerate() {
         if let Some(&i) = m.response_id().and_then(|id| by_id.get(id))
-            && *at >= asked[i].1
+            && *at >= asked[i].at
             && first[i].is_none()
             && k1_outcome(m) == capabilities::Outcome::Error(codes::METHOD_NOT_FOUND)
         {
@@ -3117,7 +3144,7 @@ fn k1_not_found<'a>(
     let (mut not_found, mut excused) = (Vec::new(), Vec::new());
     for (a, first) in asked.iter().zip(first) {
         let Some(n) = first else { continue };
-        match k1_excuse(mutation_k1_method(&a.2), n, withdrawable, finish) {
+        match k1_excuse(a.method, n, withdrawable, finish) {
             Some(excuse) => excused.push((a, excuse)),
             None => not_found.push(a),
         }
@@ -7233,7 +7260,13 @@ fn judge_extended(ctx: &mut Ctx<'_>, ext: &mut Extended, asked: &[StepRequest], 
                         .and_then(Value::as_str)
                         .is_some_and(|uri| ext.docs.iter().any(|doc| documents::same_uri(&doc.uri, uri)))
             })
-            .map(|a| (a.id.clone(), a.at, format!("{} in {}", a.method, a.place()), a.case))
+            .map(|a| MutationAsked {
+                id: a.id.clone(),
+                at: a.at,
+                method: a.method,
+                label: format!("{} in {}", a.method, a.place()),
+                case: a.case,
+            })
             .collect(),
         withdrawable: ext.withdrawable.clone(),
     });
@@ -9905,19 +9938,24 @@ while header := sys.stdin.buffer.readline():
     }
 
     #[cfg(unix)]
+    fn mutation_asked(id: Id, at: u64, method: &'static str, case: u64) -> MutationAsked {
+        let label = format!("{method} in case {case}");
+        MutationAsked { id, at: Duration::from_millis(at), method, label, case: Some(case) }
+    }
+
+    #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]
     async fn mutation_k1_matches_ids_times_and_reports_in_request_order() {
         let unregistered = |asked| K1Pending::Mutation { asked, withdrawable: Withdrawable::default() };
         let cfg = mutation_test_config("exit 0");
         let ctx = mutation_test_ctx(&cfg, 1024).await;
         let mut finish = ctx.s.finish(Duration::from_millis(200)).await;
-        let mut asked: Vec<_> = (1..=7)
-            .map(|id| {
-                (Id::int(id), Duration::from_millis(10), format!("textDocument/hover in case {id}"), Some(id as u64))
-            })
-            .collect();
-        asked.push((Id::Str("8".into()), Duration::from_millis(10), "textDocument/hover in case 8".into(), Some(8)));
-        finish.sent = asked.iter().map(|(id, at, ..)| (*at, id.clone())).collect();
+        let mut asked: Vec<_> =
+            (1..=7).map(|id| mutation_asked(Id::int(id), 10, "textDocument/hover", id as u64)).collect();
+        asked.push(mutation_asked(Id::Str("8".into()), 10, "textDocument/hover", 8));
+        // The method the detail has no room for.
+        asked[3] = mutation_asked(Id::int(4), 10, "textDocument/completion", 4);
+        finish.sent = asked.iter().map(|a| (a.at, a.id.clone())).collect();
         finish.messages = vec![
             (9, json!({"jsonrpc": "2.0", "id": 5, "error": {"code": -32601, "message": "early"}})),
             (20, json!({"jsonrpc": "2.0", "id": "7", "error": {"code": -32601, "message": "string id"}})),
@@ -9935,13 +9973,13 @@ while header := sys.stdin.buffer.readline():
         finish.lost = vec![(Duration::from_millis(2), Duration::from_millis(9), "skipped".into())];
         assert!(judge_k1(unregistered(asked.clone()), &finish).is_none());
         finish.lost = vec![(Duration::from_millis(2), Duration::from_millis(11), "skipped".into())];
-        let Some(Judgement::Error(detail)) = judge_k1(unregistered(asked.clone()), &finish) else {
+        let Some((Judgement::Error(detail), _)) = judge_k1(unregistered(asked.clone()), &finish) else {
             panic!("output missed after mutation K1's requests must leave it inconclusive");
         };
         assert!(detail.starts_with("inconclusive, because skipped: a MethodNotFound for one of the 8"), "{detail}");
         // A request whose write failed part way asked nothing, so missed
         // output after it leaves K1 alone, and isn't counted.
-        let unsent = (Id::int(9), Duration::from_millis(1), "textDocument/hover in case 9".to_string(), Some(9));
+        let unsent = mutation_asked(Id::int(9), 1, "textDocument/hover", 9);
         finish.lost = vec![(Duration::from_millis(2), Duration::from_millis(9), "skipped".into())];
         assert!(judge_k1(unregistered(vec![unsent.clone()]), &finish).is_none());
         let with_unsent: Vec<_> = asked.iter().cloned().chain([unsent]).collect();
@@ -9957,7 +9995,7 @@ while header := sys.stdin.buffer.readline():
             finish.messages.push((Duration::from_millis(at), Message::classify(value)));
         }
         finish.messages.sort_by_key(|(at, _)| *at);
-        let Some(Judgement::Fail(detail)) = judge_k1(unregistered(asked), &finish) else {
+        let Some((Judgement::Fail(detail), evidence)) = judge_k1(unregistered(asked), &finish) else {
             panic!("observed MethodNotFound responses must fail mutation K1");
         };
         assert_eq!(
@@ -9965,6 +10003,8 @@ while header := sys.stdin.buffer.readline():
             "MethodNotFound (-32601) for 4 advertised request(s) about the mutated documents: \
             textDocument/hover in case 1, textDocument/hover in case 2, textDocument/hover in case 3; and 1 more"
         );
+        assert_eq!(Vec::from_iter(evidence.not_found), ["textDocument/completion", "textDocument/hover"]);
+        assert!(evidence.judged.is_empty(), "the mutation sample isn't coverage");
     }
 
     #[cfg(unix)]
@@ -9974,7 +10014,7 @@ while header := sys.stdin.buffer.readline():
         let ctx = mutation_test_ctx(&cfg, 1024).await;
         let mut finish = ctx.s.finish(Duration::from_millis(200)).await;
         let ms = Duration::from_millis;
-        let asked = vec![(Id::int(1), ms(10), "textDocument/semanticTokens/full in case 1".into(), Some(1))];
+        let asked = vec![mutation_asked(Id::int(1), 10, "textDocument/semanticTokens/full", 1)];
         finish.sent = vec![(ms(10), Id::int(1))];
         let request = |method: &str, list: &str, entry: Value| {
             Message::classify(json!({"jsonrpc": "2.0", "id": "r", "method": method, "params": {list: [entry]}}))
@@ -9996,7 +10036,10 @@ while header := sys.stdin.buffer.readline():
             finish.messages.sort_by_key(|(at, _)| *at);
             finish.lost = lost.iter().map(|&(from, to)| (ms(from), ms(to), "a frame was skipped".into())).collect();
             let pending = |asked| K1Pending::Mutation { asked, withdrawable: withdrawable.clone() };
-            judge_k1(pending(asked.clone()), &finish)
+            let (judgement, evidence) = judge_k1(pending(asked.clone()), &finish)?;
+            // A cause exactly when it fails.
+            assert_eq!(evidence.not_found.is_empty(), !matches!(judgement, Judgement::Fail(_)));
+            Some(judgement)
         };
         let none = Withdrawable::default();
         // Any registration or unregistration for its registration method,
@@ -10054,11 +10097,16 @@ while header := sys.stdin.buffer.readline():
         };
         finish.messages = vec![(ms(5), register(json!({}))), (ms(20), not_found.clone())];
         finish.lost.clear();
-        assert!(matches!(judge_k1(sent(&none), &finish), Some(Judgement::NotExercised(_))));
+        let excused = |judged| matches!(judged, Some((Judgement::NotExercised(_), e)) if e == Evidence::default());
+        assert!(excused(judge_k1(sent(&none), &finish)));
         finish.messages = vec![(ms(20), not_found)];
         finish.lost = vec![(ms(3), ms(4), "a frame was skipped".into())];
-        assert!(matches!(judge_k1(sent(&dynamic), &finish), Some(Judgement::NotExercised(_))));
-        assert!(matches!(judge_k1(sent(&none), &finish), Some(Judgement::Fail(_))));
+        assert!(excused(judge_k1(sent(&dynamic), &finish)));
+        let Some((Judgement::Fail(_), evidence)) = judge_k1(sent(&none), &finish) else {
+            panic!("a MethodNotFound nothing excuses must fail");
+        };
+        assert_eq!(Vec::from_iter(evidence.not_found), ["textDocument/semanticTokens/full"]);
+        assert_eq!(Vec::from_iter(evidence.judged), ["textDocument/semanticTokens/full"]);
     }
 
     #[cfg(unix)]
@@ -10126,8 +10174,9 @@ send({'jsonrpc': '2.0', 'id': held, 'error': {'code': int(sys.argv[1]), 'message
                 let pending = pending.expect("mutation K1 must retain its requests until cleanup");
                 assert!(finish.messages.iter().any(|(_, m)| k1_outcome(m) == capabilities::Outcome::Error(code)));
                 match judge_k1(pending, &finish) {
-                    Some(Judgement::Fail(detail)) => {
+                    Some((Judgement::Fail(detail), evidence)) => {
                         assert_eq!(code, codes::METHOD_NOT_FOUND);
+                        assert_eq!(Vec::from_iter(evidence.not_found), ["textDocument/hover"]);
                         assert!(
                             detail.contains(
                                 "1 advertised request(s) about the mutated documents: textDocument/hover in case 7"
@@ -11435,6 +11484,38 @@ while (message := read()) is not None:
         let mut runs = vec![scenario_run(MUTATION, vec![result(MUTATION, "D1", Verdict::Pass, "fine")])];
         combine_extended(&mut runs);
         assert_eq!((runs[0].results[0].scenario, runs[0].results[0].detail.as_str()), (MUTATION, "fine"));
+    }
+
+    #[test]
+    fn k1_combines_both_scenarios_causes_and_keeps_its_own_methods() {
+        use Verdict::{Error, Fail, NotExercised, Pass};
+        let k1 = |scenario, verdict, causes: &[&str], methods: &[&'static str]| {
+            let mut r = result(scenario, "K1", verdict, "");
+            r.causes = causes.iter().map(|c| c.to_string()).collect();
+            r.methods = methods.iter().copied().collect();
+            r.mutation_failure = scenario == MUTATION && verdict == Fail;
+            r
+        };
+        let (hover, rename) = ("textDocument/hover", "textDocument/rename");
+        for (own, own_causes, theirs, their_causes, verdict, causes) in [
+            // Whichever wins, and on a tie, both failures' methods.
+            (Fail, vec![rename], Fail, vec![hover, rename], Fail, vec![hover, rename]),
+            (Fail, vec![rename], Error, vec![], Fail, vec![rename]),
+            (Pass, vec![], Fail, vec![hover], Fail, vec![hover]),
+            (Error, vec![], Fail, vec![hover], Fail, vec![hover]),
+            (Pass, vec![], NotExercised, vec![], Pass, vec![]),
+        ] {
+            let mut runs = vec![
+                scenario_run("capabilities", vec![k1("capabilities", own, &own_causes, &[rename])]),
+                scenario_run(MUTATION, vec![k1(MUTATION, theirs, &their_causes, &[])]),
+            ];
+            combine_extended(&mut runs);
+            let r = &runs[0].results[0];
+            assert_eq!(r.verdict, verdict);
+            assert_eq!(Vec::from_iter(&r.causes), causes);
+            assert_eq!(r.mutation_failure, theirs == Fail);
+            assert_eq!(Vec::from_iter(r.methods.clone()), [rename], "{own:?} with {theirs:?}");
+        }
     }
 
     #[test]

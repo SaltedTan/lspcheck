@@ -11,7 +11,7 @@ use crate::message::codes;
 use crate::metamodel;
 use crate::text::{self, Encoding, Position};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// How many positions a profile's `[document]` may give.
 pub const MAX_POSITIONS: usize = 5;
@@ -400,6 +400,36 @@ pub enum Judgement {
     Pass(String),
 }
 
+/// What K1's requests showed, by method, whatever its detail names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    /// The methods with a request that fails K1: MethodNotFound, not excused.
+    pub not_found: BTreeSet<&'static str>,
+    /// The methods with a request that was judged: answered with a result or
+    /// any error, and not excused.
+    pub judged: BTreeSet<&'static str>,
+}
+
+impl Evidence {
+    /// The evidence in each request's method and outcome.
+    pub fn new<'a>(asked: impl IntoIterator<Item = (&'static str, &'a Outcome)>) -> Self {
+        let mut evidence = Evidence::default();
+        for (method, outcome) in asked {
+            match outcome {
+                Outcome::Answered => {}
+                Outcome::Error(code) => {
+                    if *code == codes::METHOD_NOT_FOUND {
+                        evidence.not_found.insert(method);
+                    }
+                }
+                Outcome::Unanswered | Outcome::Undelivered(_) | Outcome::Excused(_) => continue,
+            }
+            evidence.judged.insert(method);
+        }
+        evidence
+    }
+}
+
 /// A known error code's name.
 fn code_name(code: i64) -> Option<&'static str> {
     Some(match code {
@@ -548,6 +578,32 @@ pub fn excused_notes(excused: &[(&str, &Excuse)]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn k1_evidence_counts_a_method_once_when_any_of_its_requests_was_judged() {
+        let missing = Outcome::Error(codes::METHOD_NOT_FOUND);
+        let excused = Outcome::Excused(Excuse::Registration);
+        let undelivered = Outcome::Undelivered("closed".into());
+        let evidence = Evidence::new([
+            ("workspace/symbol", &missing),
+            ("textDocument/hover", &Outcome::Unanswered),
+            ("textDocument/hover", &Outcome::Answered),
+            ("textDocument/completion", &missing),
+            ("textDocument/completion", &missing),
+            // Judged at one position and excused at another.
+            ("textDocument/rename", &excused),
+            ("textDocument/rename", &Outcome::Error(codes::INVALID_PARAMS)),
+            ("textDocument/foldingRange", &excused),
+            ("textDocument/codeLens", &Outcome::Unanswered),
+            ("textDocument/formatting", &undelivered),
+        ]);
+        assert_eq!(Vec::from_iter(evidence.not_found), ["textDocument/completion", "workspace/symbol"]);
+        assert_eq!(
+            Vec::from_iter(evidence.judged),
+            ["textDocument/completion", "textDocument/hover", "textDocument/rename", "workspace/symbol"]
+        );
+        assert_eq!(Evidence::new([]), Evidence::default());
+    }
 
     #[test]
     fn spots_parse_from_one_and_check_against_the_text() {

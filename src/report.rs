@@ -134,28 +134,35 @@ pub fn print_terminal(
     writeln!(out, "{}", counts_line(&results))
 }
 
+/// One check's entry in the JSON report.
+fn json_result(r: &CheckResult) -> Value {
+    let c = checks::info(r.id);
+    let mut row = json!({
+        "id": r.id,
+        "area": c.area,
+        "basis": c.basis,
+        "title": c.title,
+        "spec": checks::spec_url(c),
+        "verdict": r.verdict,
+        "detail": r.detail,
+        "scenario": r.scenario,
+    });
+    if !r.causes.is_empty() {
+        row["causes"] = json!(r.causes);
+    }
+    // K1's coverage, even when empty, unless K1 was skipped or inconclusive.
+    if r.id == "K1" && !matches!(r.verdict, Verdict::Skip | Verdict::Error) {
+        row["methods"] = json!(r.methods);
+        if r.mutation_failure {
+            row["mutation_failure"] = json!(true);
+        }
+    }
+    row
+}
+
 /// The JSON report. `profile` is the profile's path as given, if one was used.
 pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRun], cfg: &checks::Config) -> Value {
-    let results: Vec<Value> = ordered(runs)
-        .into_iter()
-        .map(|r| {
-            let c = checks::info(r.id);
-            let mut row = json!({
-                "id": r.id,
-                "area": c.area,
-                "basis": c.basis,
-                "title": c.title,
-                "spec": checks::spec_url(c),
-                "verdict": r.verdict,
-                "detail": r.detail,
-                "scenario": r.scenario,
-            });
-            if !r.causes.is_empty() {
-                row["causes"] = json!(r.causes);
-            }
-            row
-        })
-        .collect();
+    let results: Vec<Value> = ordered(runs).into_iter().map(json_result).collect();
     let mutation = mutation(runs);
     json!({
         "schema": SCHEMA,
@@ -439,6 +446,8 @@ mod tests {
             verdict,
             detail: detail.into(),
             causes: Default::default(),
+            methods: Default::default(),
+            mutation_failure: false,
             scenario: "test",
             absent_at: Vec::new(),
             absent_detail: None,
@@ -495,6 +504,22 @@ mod tests {
             }
         }
         assert!(stack.is_empty(), "unclosed tags: {stack:?}");
+    }
+
+    #[test]
+    fn k1s_methods_are_given_unless_it_was_skipped_or_inconclusive_and_only_for_k1() {
+        let row = |id, verdict, methods: &[&'static str]| {
+            json_result(&CheckResult { methods: methods.iter().copied().collect(), ..result(id, verdict, "") })
+        };
+        let asked = ["workspace/symbol", "textDocument/hover"];
+        for verdict in [Verdict::Pass, Verdict::Fail] {
+            assert_eq!(row("K1", verdict, &asked)["methods"], json!(["textDocument/hover", "workspace/symbol"]));
+        }
+        assert_eq!(row("K1", Verdict::NotExercised, &[])["methods"], json!([]));
+        for verdict in [Verdict::Skip, Verdict::Error] {
+            assert_eq!(row("K1", verdict, &asked).get("methods"), None);
+        }
+        assert_eq!(row("K2", Verdict::Pass, &[]).get("methods"), None);
     }
 
     #[test]

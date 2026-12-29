@@ -10,8 +10,8 @@ pub(crate) mod inputs;
 pub use baseline::Baseline;
 
 use crate::checks::{Basis, Verdict};
-use crate::metamodel;
 use crate::report::SCHEMA;
+use crate::{capabilities, metamodel};
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -83,10 +83,20 @@ struct Row {
     verdict: Verdict,
     #[serde(default, deserialize_with = "causes", skip_serializing_if = "Vec::is_empty")]
     causes: Vec<String>,
+    // Missing in older reports. An empty list means K1 judged no method.
+    #[serde(default, deserialize_with = "methods", skip_serializing_if = "Option::is_none")]
+    methods: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mutation_failure: bool,
+}
+
+fn k1_method(name: &str) -> bool {
+    static METHODS: std::sync::LazyLock<Vec<&str>> = std::sync::LazyLock::new(capabilities::methods);
+    METHODS.contains(&name)
 }
 
 // The output can appear in CI logs and Markdown. Accept only public rule
-// names or methods from the same model that K2 checks, never report prose.
+// names and methods from the K1 table or K2 model, never report prose.
 fn valid_cause(id: &str, code: &str) -> bool {
     match id {
         "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
@@ -108,6 +118,7 @@ fn valid_cause(id: &str, code: &str) -> bool {
                 | "request-id-type"
                 | "request-id-range"
         ),
+        "K1" => k1_method(code),
         "K2" => match code.split_once(':') {
             Some(("result", method)) => method != "shutdown" && metamodel::model().result(method).is_some(),
             Some((role @ ("request" | "notification"), method)) => {
@@ -126,6 +137,15 @@ fn causes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         return Err(serde::de::Error::custom("expected distinct causes"));
     }
     Ok(codes)
+}
+
+fn methods<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    let mut names = Vec::<String>::deserialize(d)?;
+    names.sort_unstable();
+    if names.windows(2).any(|w| w[0] == w[1]) || !names.iter().all(|s| k1_method(s)) {
+        return Err(serde::de::Error::custom("expected distinct K1 methods"));
+    }
+    Ok(Some(names))
 }
 
 // A verdict or basis must be a string. Serde also accepts {"pass":null}
@@ -192,6 +212,23 @@ impl Report {
                 && (row.verdict != Verdict::Fail || !row.causes.iter().all(|code| valid_cause(&row.id, code)))
             {
                 return Err(format!("invalid failure causes for {}", row.id));
+            }
+            if row.mutation_failure && (row.id != "K1" || self.mutation.is_none() || row.causes.is_empty()) {
+                return Err("invalid K1 mutation failure".into());
+            }
+            if let Some(methods) = &row.methods {
+                // Mutation can expose failures outside the regular K1 probe.
+                let consistent = match row.verdict {
+                    Verdict::Pass => !methods.is_empty(),
+                    Verdict::NotExercised => methods.is_empty(),
+                    Verdict::Fail => {
+                        row.mutation_failure || (!methods.is_empty() && row.causes.iter().all(|m| methods.contains(m)))
+                    }
+                    Verdict::Skip | Verdict::Error => false,
+                };
+                if row.id != "K1" || !consistent {
+                    return Err("invalid K1 method coverage".into());
+                }
             }
             if rows.insert(row.id.as_str(), row).is_some() {
                 return Err(format!("duplicate check ID {}", row.id));
@@ -275,6 +312,8 @@ enum Warning {
     #[serde(rename = "l9-allowlist")]
     Allowlist,
     Causes,
+    #[serde(rename = "k1-methods")]
+    Methods,
     #[serde(untagged)]
     Setting(&'static str),
 }
@@ -286,6 +325,7 @@ impl Warning {
             Self::Profile => "profile differs".into(),
             Self::Host => "host differs".into(),
             Self::Causes => "baseline lacks failure causes for a repeated failure. Rerun the reference server.".into(),
+            Self::Methods => "cannot compare K1 method coverage because only one run recorded it".into(),
             Self::Inputs => {
                 "cannot compare run settings because a record is missing or uses an unsupported format".into()
             }
@@ -327,18 +367,66 @@ struct Finding {
     change: Change,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     new_causes: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    gained_methods: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lost_methods: Vec<String>,
 }
 
 impl Finding {
-    fn explanation(&self) -> String {
-        if !self.new_causes.is_empty() {
-            format!(" (new: {})", self.new_causes.join(", "))
-        } else if self.change == Change::Lost && self.after == Some(Verdict::Fail) {
-            " (missing failure causes)".into()
-        } else {
-            String::new()
+    fn methods_changed(&self) -> bool {
+        !self.gained_methods.is_empty() || !self.lost_methods.is_empty()
+    }
+
+    fn compare_methods(&mut self, prior: &Row, current: &Row, warnings: &mut Vec<Warning>) {
+        if matches!(prior.verdict, Verdict::Skip | Verdict::Error)
+            || matches!(current.verdict, Verdict::Skip | Verdict::Error)
+        {
+            return;
+        }
+        if let (Some(before), Some(after)) = (&prior.methods, &current.methods) {
+            self.gained_methods = difference(after, before);
+            self.lost_methods = difference(before, after);
+            if self.change == Change::Same && self.methods_changed() {
+                self.change = Change::Changed;
+            }
+        } else if prior.methods.is_some() != current.methods.is_some() {
+            warnings.push(Warning::Methods);
+        }
+        // An ordinary pass can only confirm fixes for known failures of
+        // methods K1 judged again. Mutation samples can change or go unanswered.
+        if self.change == Change::Fixed {
+            let rechecked =
+                current.methods.as_ref().is_some_and(|methods| prior.causes.iter().all(|m| methods.contains(m)));
+            if prior.causes.is_empty() || prior.mutation_failure || !rechecked {
+                self.change = Change::Changed;
+            }
         }
     }
+
+    fn explanation(&self) -> String {
+        let mut notes = String::new();
+        if !self.new_causes.is_empty() {
+            write!(notes, " (new: {})", self.new_causes.join(", ")).unwrap();
+        } else if self.change == Change::Lost && self.after == Some(Verdict::Fail) {
+            notes.push_str(" (missing failure causes)");
+        } else if self.change == Change::Changed
+            && self.before == Some(Verdict::Fail)
+            && self.after == Some(Verdict::Pass)
+        {
+            notes.push_str(" (could not verify a fix)");
+        }
+        for (direction, methods) in [("lost", &self.lost_methods), ("gained", &self.gained_methods)] {
+            if !methods.is_empty() {
+                write!(notes, " ({direction} coverage: {})", methods.join(", ")).unwrap();
+            }
+        }
+        notes
+    }
+}
+
+fn difference(current: &[String], prior: &[String]) -> Vec<String> {
+    current.iter().filter(|s| !prior.contains(s)).cloned().collect()
 }
 
 /// The comparison document. Only validated IDs and fixed vocabulary cross
@@ -365,7 +453,7 @@ impl Comparison {
     }
 
     fn changes(&self) -> impl Iterator<Item = &Finding> {
-        self.results.iter().filter(|r| !matches!(r.change, Change::Same | Change::Known))
+        self.results.iter().filter(|r| !matches!(r.change, Change::Same | Change::Known) || r.methods_changed())
     }
 
     pub fn terminal(&self) -> String {
@@ -473,8 +561,9 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
         if before.is_some_and(|b| b.basis != row.basis) {
             return Err(format!("the basis for {} differs between reports", row.id));
         }
+        let after = new.get(row.id.as_str());
         let from = before.map(|r| r.verdict);
-        let to = new.get(row.id.as_str()).map(|r| r.verdict);
+        let to = after.map(|r| r.verdict);
         let mut change = Change::between(from, to);
         let mut new_causes = Vec::new();
         if let Some(prior) = before.filter(|_| change == Change::Known) {
@@ -485,19 +574,34 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
             } else if row.causes.is_empty() {
                 change = Change::Lost;
             } else {
-                new_causes = row.causes.iter().filter(|code| !prior.contains(code)).cloned().collect();
+                new_causes = difference(&row.causes, prior);
                 if !new_causes.is_empty() {
                     change = Change::NewFailure;
                 }
             }
         }
-        *counts.entry(change).or_insert(0) += 1;
-        match change {
+        let mut finding = Finding {
+            id: row.id.clone(),
+            basis: row.basis,
+            before: from,
+            after: to,
+            change,
+            new_causes,
+            gained_methods: Vec::new(),
+            lost_methods: Vec::new(),
+        };
+        if row.id == "K1"
+            && let Some((prior, current)) = before.zip(after)
+        {
+            finding.compare_methods(prior, current, &mut warnings);
+        }
+        *counts.entry(finding.change).or_insert(0) += 1;
+        match finding.change {
             Change::Regression | Change::NewFailure => must_failed |= row.basis == Basis::Must,
             Change::Error | Change::Lost | Change::Removed => incomplete = true,
             _ => {}
         }
-        results.push(Finding { id: row.id.clone(), basis: row.basis, before: from, after: to, change, new_causes });
+        results.push(finding);
     }
     if missing_baseline_causes {
         warnings.push(Warning::Causes);
@@ -575,7 +679,14 @@ mod tests {
                         // Keep both reports conclusive even when the test row is missing.
                         let mut r = report(&[("L4", Pass)]);
                         if let Some(verdict) = v {
-                            r.results.push(Object(Row { id: "ZZ12".into(), basis, verdict, causes: Vec::new() }));
+                            r.results.push(Object(Row {
+                                id: "ZZ12".into(),
+                                basis,
+                                verdict,
+                                causes: Vec::new(),
+                                methods: None,
+                                mutation_failure: false,
+                            }));
                         }
                         r
                     };
@@ -656,6 +767,9 @@ mod tests {
             ("J2", Fail, json!([{"unsent-id":null}])),
             ("J2", Fail, json!(["private | text"])),
             ("J5", Fail, json!(["duplicate-reply"])),
+            ("K1", Fail, json!(["textDocument/hover at 1:1"])),
+            ("K1", Fail, json!(["textDocument/hover\nprivate"])),
+            ("K1", Fail, json!(["initialize"])),
             ("K2", Fail, json!(["notification:private"])),
             ("K2", Fail, json!(["request:window/logMessage"])),
             ("K2", Fail, json!(["result:shutdown"])),
@@ -665,6 +779,65 @@ mod tests {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
         }
         read("K2", Fail, json!(["request:workspace/configuration", "result:textDocument/hover"])).unwrap();
+    }
+
+    #[test]
+    fn k1_compares_methods_by_name_even_when_counts_match_and_the_check_already_fails() {
+        let k1 = |methods: &[&str], causes: &[&str]| {
+            let mut r = report(&[("K1", Fail)]);
+            r.results[0].0.methods = Some(methods.iter().map(|m| m.to_string()).collect());
+            r.results[0].0.causes = causes.iter().map(|m| m.to_string()).collect();
+            r
+        };
+        let (hover, completion, rename) = ("textDocument/hover", "textDocument/completion", "textDocument/rename");
+        let before = k1(&[completion, hover], &[hover]);
+        for new_failure in [false, true] {
+            let mut causes = vec![hover];
+            if new_failure {
+                causes.push(rename);
+            }
+            let current = k1(&[hover, rename], &causes);
+            let result = compare(&before, &current, true).unwrap();
+            assert_eq!(result.status, i32::from(new_failure));
+            assert!(!result.incomplete);
+            let row = &json!(result)["results"][0];
+            assert_eq!(row["lost_methods"], json!([completion]));
+            assert_eq!(row["gained_methods"], json!([rename]));
+            assert_eq!(row["change"], if new_failure { "new-failure" } else { "known-failure" });
+            if new_failure {
+                assert_eq!(row["new_causes"], json!([rename]));
+            }
+            for text in [result.terminal(), result.markdown()] {
+                assert!(text.contains(completion) && text.contains(rename), "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn k1_distinguishes_missing_evidence_from_no_judged_methods() {
+        let legacy = report(&[("K1", Pass), ("L4", Pass)]);
+        let mut known = report(&[("K1", Pass), ("L4", Pass)]);
+        known.results[0].0.methods = Some(vec!["workspace/symbol".into()]);
+        assert_eq!(compare(&legacy, &legacy, true).unwrap().terminal(), "2 unchanged\n");
+        for (a, b) in [(&known, &legacy), (&legacy, &known)] {
+            let result = compare(a, b, false).unwrap();
+            assert_eq!(result.status, 0);
+            assert_eq!(json!(result)["warnings"], json!(["k1-methods"]));
+            assert!(!result.terminal().contains("workspace/symbol"));
+        }
+        let mut none = report(&[("K1", NotExercised), ("L4", Pass)]);
+        none.results[0].0.methods = Some(vec![]);
+        let lost = compare(&known, &none, true).unwrap();
+        assert_eq!(lost.status, 2);
+        assert_eq!(lost.results[0].change, Lost);
+        assert_eq!(lost.results[0].lost_methods, ["workspace/symbol"]);
+        assert_eq!(compare(&none, &known, true).unwrap().results[0].change, Gained);
+        for verdict in [Skip, Verdict::Error] {
+            let unjudged = report(&[("K1", verdict), ("L4", Pass)]);
+            let result = compare(&known, &unjudged, true).unwrap();
+            assert!(result.warnings.is_empty() && !result.results[0].methods_changed());
+            assert_eq!(result.status, 2);
+        }
     }
 
     #[test]

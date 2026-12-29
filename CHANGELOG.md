@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- A new `MethodNotFound` for an advertised method now fails `lspcheck compare` even when K1
+  already failed for a different method. Full reports and portable baselines keep the method names.
+- Comparisons show [which methods K1 gained or lost](docs/regression-comparison.md#k1-method-coverage).
+  If a failing method disappears, a pass on the remaining methods counts as a change instead of a fix.
+
 ### Documentation
 
 - The [GitHub Actions example](examples/ci/README.md) now uses v0.10.0 and shows how to keep
