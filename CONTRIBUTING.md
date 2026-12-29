@@ -36,6 +36,8 @@ On Windows, add `.exe` to both binary names. The first run should pass. The seco
 because the server accepts a second `initialize` request. L3 is a `POLICY` check, so the command still exits
 with status 0 unless you add `--strict` before `--only`.
 
+[Trace the failed L3 check](docs/trace-l3.md) to match the request to its reply and replay it against the clean stand-in.
+
 ## Change a check
 
 The [design](docs/design.md) explains the checks and their evidence. The [source map](AGENTS.md) lists the
