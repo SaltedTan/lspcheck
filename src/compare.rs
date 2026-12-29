@@ -1,0 +1,500 @@
+// Copyright 2026 The lspcheck Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Compare saved verdicts by check ID. Never look up a check in this
+//! binary's catalogue or include free-form report data in diagnostics.
+
+use crate::checks::{Basis, Verdict};
+use crate::report::SCHEMA;
+use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer};
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::{self, Write};
+use std::marker::PhantomData;
+use std::path::Path;
+
+// Serde accepts positional arrays for structs. Require an object, then
+// delegate to the derived reader so it catches duplicate fields and skips
+// unrelated values without buffering them or descending recursively.
+#[derive(PartialEq)]
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        d.deserialize_map(ObjectVisitor(PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+struct Report {
+    schema: String,
+    lspcheck: String,
+    server: Option<Vec<String>>,
+    profile: Option<String>,
+    host: Option<Object<Host>>,
+    mutation: Option<Object<Mutation>>,
+    results: Vec<Object<Row>>,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Host {
+    os: String,
+    arch: String,
+}
+
+#[derive(Deserialize)]
+struct Mutation {
+    format: u32,
+    seed: u64,
+    cases: u64,
+    cases_run: u64,
+    // The field must be present, even when its value is null.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    stopped: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    id: String,
+    #[serde(deserialize_with = "label")]
+    basis: Basis,
+    #[serde(deserialize_with = "label")]
+    verdict: Verdict,
+}
+
+// A verdict or basis must be a string. Serde also accepts {"pass":null}
+// for a unit variant when deserializing an enum directly from JSON.
+fn label<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    T::deserialize(String::deserialize(d)?.into_deserializer())
+}
+
+fn valid_id(id: &str) -> bool {
+    let number = id.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    number.len() < id.len()
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl Report {
+    fn parse(text: &str) -> Result<Self, String> {
+        // Serde errors can quote arbitrary input, including server arguments.
+        let Object(report): Object<Self> = serde_json::from_str(text).map_err(|e| {
+            let problem = if e.is_data() { "invalid report field" } else { "invalid JSON" };
+            format!("{problem} at line {}, column {}", e.line(), e.column())
+        })?;
+        if report.schema != SCHEMA {
+            return Err(format!("expected schema {SCHEMA}"));
+        }
+        if report.lspcheck.trim().is_empty() {
+            return Err("empty lspcheck version".into());
+        }
+        if report.results.is_empty() {
+            return Err("empty results array".into());
+        }
+        if let Some(Object(m)) = &report.mutation
+            && (m.cases == 0 || m.cases_run > m.cases)
+        {
+            return Err("invalid mutation case counts".into());
+        }
+        Ok(report)
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &Row> {
+        self.results.iter().map(|Object(row)| row)
+    }
+
+    fn index(&self) -> Result<HashMap<&str, &Row>, String> {
+        let mut rows = HashMap::new();
+        for row in self.rows() {
+            if !valid_id(&row.id) {
+                return Err("invalid check ID".into());
+            }
+            if rows.insert(row.id.as_str(), row).is_some() {
+                return Err(format!("duplicate check ID {}", row.id));
+            }
+        }
+        Ok(rows)
+    }
+
+    fn plan(&self) -> Option<(u32, u64, u64)> {
+        self.mutation.as_ref().map(|Object(m)| (m.format, m.seed, m.cases))
+    }
+}
+
+// Declaration order is the order of the counts in the summary.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Change {
+    Regression,
+    NewFailure,
+    Fixed,
+    Known,
+    Error,
+    Lost,
+    Removed,
+    Gained,
+    Added,
+    Changed,
+    Same,
+}
+
+impl Change {
+    fn between(before: Option<Verdict>, after: Option<Verdict>) -> Self {
+        use Verdict::*;
+        match (before, after) {
+            (None, None) => unreachable!("an ID must occur in at least one report"),
+            (_, None) => Self::Removed,
+            (_, Some(Error)) => Self::Error,
+            (Some(Pass), Some(Fail)) => Self::Regression,
+            (Some(Fail), Some(Fail)) => Self::Known,
+            (_, Some(Fail)) => Self::NewFailure,
+            (None, _) => Self::Added,
+            (a, b) if a == b => Self::Same,
+            (Some(Fail), Some(Pass)) => Self::Fixed,
+            (_, Some(Pass)) => Self::Gained,
+            (Some(Pass | Fail), _) => Self::Lost,
+            _ => Self::Changed,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Regression => "regression",
+            Self::NewFailure => "new failure",
+            Self::Fixed => "fixed",
+            Self::Known => "known failure",
+            Self::Error => "error",
+            Self::Lost => "lost",
+            Self::Removed => "removed",
+            Self::Gained => "gained",
+            Self::Added => "added",
+            Self::Changed => "changed",
+            Self::Same => "unchanged",
+        }
+    }
+
+    fn count(self, n: usize) -> String {
+        let plural = n > 1 && matches!(self, Self::Regression | Self::NewFailure | Self::Known | Self::Error);
+        format!("{n} {}{}", self.label(), if plural { "s" } else { "" })
+    }
+}
+
+pub struct Comparison {
+    pub warnings: Vec<&'static str>,
+    pub summary: String,
+    pub status: i32,
+}
+
+fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparison, String> {
+    let old = baseline.index().map_err(|e| format!("baseline: {e}"))?;
+    let new = current.index().map_err(|e| format!("current: {e}"))?;
+    if baseline.lspcheck != current.lspcheck {
+        return Err("lspcheck versions differ. Generate both reports with the same binary.".into());
+    }
+    if baseline.plan() != current.plan() {
+        return Err("mutation plans differ. Use the same mutation format, seed and case count.".into());
+    }
+
+    let mut warnings = Vec::new();
+    if baseline.server != current.server {
+        warnings.push("server command differs");
+    }
+    if baseline.profile != current.profile {
+        warnings.push("profile differs");
+    }
+    if baseline.host != current.host {
+        warnings.push("host differs");
+    }
+
+    let mut summary = String::new();
+    let mut incomplete = false;
+    for (side, report) in [("baseline", baseline), ("current", current)] {
+        if !report.rows().any(|row| matches!(row.verdict, Verdict::Pass | Verdict::Fail)) {
+            incomplete = true;
+            writeln!(summary, "INCOMPLETE  {side} has no PASS or FAIL verdicts").unwrap();
+        }
+        // cases_run counts starts. Even the final case can be interrupted.
+        if let Some(Object(m)) = &report.mutation
+            && (m.cases_run < m.cases || m.stopped.is_some())
+        {
+            incomplete = true;
+            writeln!(summary, "INCOMPLETE  {side} mutation run stopped early").unwrap();
+        }
+    }
+    let mut must_failed = false;
+    let mut counts = BTreeMap::new();
+    let removed = baseline.rows().filter(|row| !new.contains_key(row.id.as_str()));
+    for row in current.rows().chain(removed) {
+        let before = old.get(row.id.as_str());
+        if before.is_some_and(|b| b.basis != row.basis) {
+            return Err(format!("the basis for {} differs between reports", row.id));
+        }
+        let from = before.map(|r| r.verdict);
+        let to = new.get(row.id.as_str()).map(|r| r.verdict);
+        let change = Change::between(from, to);
+        *counts.entry(change).or_insert(0) += 1;
+        match change {
+            Change::Same | Change::Known => continue,
+            Change::Regression | Change::NewFailure => must_failed |= row.basis == Basis::Must,
+            Change::Error | Change::Lost | Change::Removed => incomplete = true,
+            _ => {}
+        }
+        let added = if before.is_none() && change != Change::Added { " (added)" } else { "" };
+        writeln!(
+            summary,
+            "{:<11}  {:<3}  {:<6}  {} -> {}{added}",
+            change.label().to_ascii_uppercase(),
+            row.id,
+            row.basis.label(),
+            from.map_or("ABSENT", Verdict::label),
+            to.map_or("ABSENT", Verdict::label)
+        )
+        .unwrap();
+    }
+    let failed = counts.contains_key(&Change::Regression) || counts.contains_key(&Change::NewFailure);
+    let totals: Vec<_> = counts.into_iter().map(|(change, n)| change.count(n)).collect();
+    writeln!(summary, "{}", totals.join(", ")).unwrap();
+    // Match report::exit_code's precedence, counting only new failures.
+    let status = if must_failed {
+        1
+    } else if incomplete {
+        2
+    } else if strict && failed {
+        1
+    } else {
+        0
+    };
+    Ok(Comparison { warnings, summary, status })
+}
+
+/// Read both reports before emitting any comparison, even if only the last
+/// row is incompatible. Both may come from an older version.
+pub fn files(baseline: &Path, current: &Path, strict: bool) -> Result<Comparison, String> {
+    fn read(path: &Path) -> Result<Report, String> {
+        if !path.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("expected a regular file".into());
+        }
+        Report::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+    }
+    let baseline = read(baseline).map_err(|e| format!("baseline: {e}"))?;
+    let current = read(current).map_err(|e| format!("current: {e}"))?;
+    compare(&baseline, &current, strict)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Change::*;
+    use Verdict::{Fail, NotExercised, Pass, Skip};
+    use serde_json::{Value, json};
+
+    fn report(rows: &[(&str, Verdict)]) -> Report {
+        let results: Vec<_> =
+            rows.iter().map(|(id, verdict)| json!({"id": id, "basis": "MUST", "verdict": verdict})).collect();
+        Report::parse(&json!({"schema": SCHEMA, "lspcheck": "0.6.0", "results": results}).to_string()).unwrap()
+    }
+
+    #[test]
+    fn transitions_and_exit_status_for_each_basis() {
+        let verdicts = [Some(Pass), Some(Fail), Some(Skip), Some(NotExercised), Some(Verdict::Error), None];
+        // Baseline down, current across. No row exists for absent -> absent.
+        let matrix: &[&[Change]] = &[
+            &[Same, Regression, Lost, Lost, Change::Error, Removed],
+            &[Fixed, Known, Lost, Lost, Change::Error, Removed],
+            &[Gained, NewFailure, Same, Changed, Change::Error, Removed],
+            &[Gained, NewFailure, Changed, Same, Change::Error, Removed],
+            &[Gained, NewFailure, Changed, Changed, Change::Error, Removed],
+            &[Added, NewFailure, Added, Added, Change::Error],
+        ];
+        for (before, &changes) in verdicts.into_iter().zip(matrix) {
+            for (after, &expected) in verdicts.into_iter().zip(changes) {
+                assert_eq!(Change::between(before, after), expected, "{before:?} -> {after:?}");
+                for basis in [Basis::Must, Basis::Should, Basis::Policy] {
+                    let with = |v: Option<Verdict>| {
+                        // Keep both reports conclusive even when the test row is missing.
+                        let mut r = report(&[("L4", Pass)]);
+                        if let Some(verdict) = v {
+                            r.results.push(Object(Row { id: "ZZ12".into(), basis, verdict }));
+                        }
+                        r
+                    };
+                    for strict in [false, true] {
+                        let result = compare(&with(before), &with(after), strict).unwrap();
+                        let status = match expected {
+                            Regression | NewFailure if strict || basis == Basis::Must => 1,
+                            Change::Error | Lost | Removed => 2,
+                            _ => 0,
+                        };
+                        assert_eq!(result.status, status, "{before:?} -> {after:?}, {basis:?}, strict={strict}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn findings_follow_current_order_then_baseline_order() {
+        let old = report(&[("A1", Skip), ("A2", Fail), ("A3", Pass), ("A4", Fail), ("A5", Pass)]);
+        let new = report(&[("A5", Pass), ("A4", Pass), ("A3", Fail), ("A6", Fail), ("A7", Verdict::Error)]);
+        let result = compare(&old, &new, false).unwrap();
+        assert_eq!(result.status, 1);
+        let lines: Vec<_> =
+            result.summary.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(
+            lines,
+            [
+                "FIXED A4 MUST FAIL -> PASS",
+                "REGRESSION A3 MUST PASS -> FAIL",
+                "NEW FAILURE A6 MUST ABSENT -> FAIL (added)",
+                "ERROR A7 MUST ABSENT -> ERROR (added)",
+                "REMOVED A1 MUST SKIP -> ABSENT",
+                "REMOVED A2 MUST FAIL -> ABSENT",
+                "1 regression, 1 new failure, 1 fixed, 1 error, 2 removed, 1 unchanged",
+            ]
+        );
+        let reordered = report(&[("A5", Pass), ("A4", Fail), ("A3", Pass), ("A2", Fail), ("A1", Skip)]);
+        let result = compare(&old, &reordered, true).unwrap();
+        assert_eq!(result.summary, "2 known failures, 3 unchanged\n");
+        assert_eq!(result.status, 0);
+    }
+
+    #[test]
+    fn errors_take_precedence_over_strict_failures_but_a_new_must_failure_wins() {
+        let mut old = report(&[("A1", Pass), ("A2", Fail)]);
+        let mut new = report(&[("A1", Fail), ("A2", Verdict::Error)]);
+        assert_eq!(compare(&old, &new, false).unwrap().status, 1);
+        old.results[0].0.basis = Basis::Policy;
+        new.results[0].0.basis = Basis::Policy;
+        assert_eq!(compare(&old, &new, true).unwrap().status, 2);
+        let empty = report(&[("A1", Skip)]);
+        let pass = report(&[("A1", Pass)]);
+        for (a, b, side) in [(&empty, &pass, "baseline"), (&pass, &empty, "current")] {
+            let result = compare(a, b, false).unwrap();
+            assert_eq!(result.status, 2);
+            assert!(result.summary.contains(&format!("{side} has no PASS or FAIL")));
+        }
+    }
+
+    const VALID: &str =
+        r#"{"schema":"lspcheck-report-v1","lspcheck":"1","results":[{"id":"F1","verdict":"pass","basis":"MUST"}]}"#;
+
+    #[test]
+    fn malformed_reports_and_ambiguous_fields_are_rejected_without_echoing_input() {
+        for invalid in [
+            VALID[..VALID.len() - 1].into(),
+            format!("{VALID} {{}}"),
+            VALID.replace("report-v1", "report-v2"),
+            VALID.replace(r#""1""#, r#"" ""#),
+            VALID.replace(r#""1""#, r#""1","lspcheck":"1""#),
+            VALID.replace(r#""F1""#, r#""F1","\u0069d":"F2""#),
+            VALID.replace(r#""pass""#, r#""fail","verdict":"pass""#),
+            VALID.replace(r#""pass""#, r#"{"pass":null}"#),
+            VALID.replace(r#""MUST""#, r#"{"MUST":null}"#),
+            VALID.replace("pass", "PRIVATE"),
+            VALID.replace("MUST", "PRIVATE"),
+            VALID.replace("F1", "F1\\nPRIVATE"),
+            VALID.replace(r#""id":"F1","#, ""),
+            VALID.replace(r#"{"id":"F1","verdict":"pass","basis":"MUST"}"#, r#"["F1","MUST","pass"]"#),
+            VALID.replace(r#"{"id":"F1","verdict":"pass","basis":"MUST"}"#, ""),
+        ] {
+            let error = Report::parse(&invalid).and_then(|r| r.index().map(|_| ())).expect_err(&invalid);
+            assert!(!error.contains("PRIVATE"), "{error}");
+        }
+        for invalid in ["", "A", "x1", "L01", "L0", "1", "B-2", "A1B1", "Z９", "A1\n"] {
+            assert!(!valid_id(invalid), "{invalid:?}");
+        }
+    }
+
+    #[test]
+    fn incompatible_and_duplicate_rows_reject_the_whole_comparison() {
+        let old = report(&[("A1", Pass), ("A2", Pass)]);
+        let mut new = report(&[("A1", Fail), ("A2", Pass)]);
+        new.results[1].0.basis = Basis::Should;
+        assert!(compare(&old, &new, false).is_err());
+        new.results[1].0.basis = Basis::Must;
+        new.lspcheck = "0.7.0".into();
+        assert!(compare(&old, &new, false).is_err());
+        let dup = report(&[("A1", Pass), ("A1", Fail)]);
+        assert!(compare(&old, &dup, false).is_err());
+        assert!(compare(&dup, &old, false).is_err());
+    }
+
+    #[test]
+    fn mutation_plan_and_completion_are_checked_on_both_sides() {
+        let parse = |m: &Value| {
+            let mut doc: Value = serde_json::from_str(VALID).unwrap();
+            doc["mutation"] = m.clone();
+            Report::parse(&doc.to_string())
+        };
+        let plan = json!({"seed":u64::MAX,"format":1,"cases":2,"cases_run":2,"stopped":null});
+        let good = parse(&plan).unwrap();
+        assert_eq!(compare(&good, &good, false).unwrap().status, 0);
+        assert!(compare(&good, &parse(&Value::Null).unwrap(), false).is_err());
+        for key in ["seed", "format", "cases", "cases_run", "stopped"] {
+            let mut m = plan.clone();
+            m.as_object_mut().unwrap().remove(key);
+            assert!(parse(&m).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("cases", json!(0)),
+            ("cases_run", json!(3)),
+            ("cases_run", json!(-1)),
+            ("cases", json!(2.5)),
+            ("format", json!(u64::MAX)),
+            ("stopped", json!(false)),
+        ] {
+            let mut m = plan.clone();
+            m[key] = value;
+            assert!(parse(&m).is_err(), "{key}");
+        }
+        for key in ["seed", "format", "cases"] {
+            let mut m = plan.clone();
+            m[key] = json!(3);
+            assert!(compare(&good, &parse(&m).unwrap(), false).is_err());
+        }
+        let mut m = plan;
+        m["cases_run"] = json!(1);
+        let partial = parse(&m).unwrap();
+        for (a, b) in [(&good, &partial), (&partial, &good)] {
+            assert_eq!(compare(a, b, false).unwrap().status, 2);
+        }
+    }
+
+    #[test]
+    fn warnings_only_name_the_field_and_extra_data_is_ignored() {
+        let old = Report::parse(VALID).unwrap();
+        let mut doc: Value = serde_json::from_str(VALID).unwrap();
+        doc["server"] = json!(["PRIVATE"]);
+        doc["profile"] = json!("PRIVATE");
+        doc["host"] = json!({"os":"PRIVATE","arch":"PRIVATE"});
+        doc["results"][0]["detail"] = json!("PRIVATE");
+        doc["other"] = json!([{"private":"PRIVATE"}]);
+        let result = compare(&old, &Report::parse(&doc.to_string()).unwrap(), false).unwrap();
+        assert_eq!(result.warnings, ["server command differs", "profile differs", "host differs"]);
+        assert_eq!(result.summary, "1 unchanged\n");
+        assert_eq!(result.status, 0);
+    }
+
+    #[test]
+    fn unused_fields_do_not_have_to_fit_the_json_decoder_depth_limit() {
+        let deep = format!("{}null{}", "[".repeat(150), "]".repeat(150));
+        let with_extra = VALID.replace(r#""id":"F1""#, &format!(r#""id":"F1","extra":{deep}"#));
+        let old = Report::parse(VALID).unwrap();
+        let new = Report::parse(&with_extra).unwrap();
+        assert_eq!(compare(&old, &new, false).unwrap().summary, "1 unchanged\n");
+    }
+}

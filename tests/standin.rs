@@ -5728,3 +5728,115 @@ fn l2_fails_another_scenarios_initialize_answer_read_after_its_wait_ended() {
     );
     assert_eq!(r.report["results"][0]["scenario"], "documents", "{}", r.stdout);
 }
+
+// --- compare ----------------------------------------------------------------
+
+/// Saves two reports to temporary JSON files and runs `lspcheck compare`.
+fn compare_reports(baseline: &Value, current: &Value, extra: &[&str]) -> (i32, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let before = dir.path().join("before.json");
+    let after = dir.path().join("after.json");
+    std::fs::write(&before, serde_json::to_vec(baseline).unwrap()).unwrap();
+    std::fs::write(&after, serde_json::to_vec(current).unwrap()).unwrap();
+    let mut cmd = Command::new(LSPCHECK);
+    cmd.arg("compare").args(extra).arg(&before).arg(&after);
+    let out = output_with_watchdog(&mut cmd);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn compare_row<'a>(out: &'a str, label: &str) -> &'a str {
+    out.lines()
+        .find(|line| line.split_whitespace().next() == Some(label))
+        .unwrap_or_else(|| panic!("no {label} row in:\n{out}"))
+}
+
+#[test]
+fn compare_worked_example_shows_regression_fix_and_warning() {
+    let baseline = run(&["--fault", "reinitialize"], &["--only", "J2,L3,L4"]);
+    let current = run(&["--fault", "reply-twice"], &["--only", "J2,L3,L4"]);
+    assert_eq!(baseline.status, 0);
+    assert_eq!(current.status, 1);
+    expect(&baseline, "J2", "pass");
+    expect(&baseline, "L3", "fail");
+    expect(&current, "J2", "fail");
+    expect(&current, "L3", "pass");
+    expect(&current, "L4", "pass");
+
+    let (status, out, err) = compare_reports(&baseline.report, &current.report, &[]);
+    assert_eq!(status, 1, "{out}\n{err}");
+    let regression = compare_row(&out, "REGRESSION");
+    assert!(regression.contains("J2") && regression.contains("MUST") && regression.contains("PASS -> FAIL"), "{out}");
+    let fixed = compare_row(&out, "FIXED");
+    assert!(fixed.contains("L3") && fixed.contains("POLICY") && fixed.contains("FAIL -> PASS"), "{out}");
+    assert!(out.contains("1 regression, 1 fixed, 1 unchanged"), "{out}");
+    assert!(!out.contains("L4"), "{out}");
+    assert!(err.to_lowercase().contains("warning") && err.contains("server command differs"), "{err}");
+    for private in [STANDIN, "--fault", "reinitialize", "reply-twice"] {
+        assert!(!out.contains(private) && !err.contains(private), "{private} leaked:\n{out}\n{err}");
+    }
+}
+
+#[test]
+fn compare_known_failure_exits_zero_even_with_strict() {
+    let failing = run(&["--fault", "reply-twice"], &["--only", "J2,L3,L4"]);
+    expect(&failing, "J2", "fail");
+    let (status, out, err) = compare_reports(&failing.report, &failing.report, &["--strict"]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert!(out.to_lowercase().contains("known"), "{out}");
+    for label in ["REGRESSION", "NEW FAILURE", "FIXED", "ERROR"] {
+        assert!(!out.contains(label), "{label} in:\n{out}");
+    }
+}
+
+#[test]
+fn compare_rejects_bad_input_without_partial_results_or_private_values() {
+    let baseline = serde_json::json!({
+        "schema": "lspcheck-report-v1", "lspcheck": "0.8.0",
+        "server": ["private-server"], "profile": "private-profile",
+        "results": [
+            {"id":"AA12", "basis":"POLICY", "verdict":"pass"},
+            {"id":"B1", "basis":"MUST", "verdict":"pass"}
+        ]
+    });
+    let mut current = baseline.clone();
+    current["results"][0]["verdict"] = "fail".into();
+    assert_eq!(compare_reports(&baseline, &current, &[]).0, 0);
+    assert_eq!(compare_reports(&baseline, &current, &["--strict"]).0, 1);
+    for basis in ["private-basis", "SHOULD"] {
+        current["results"][1]["basis"] = basis.into();
+        let (status, out, err) = compare_reports(&baseline, &current, &["--strict"]);
+        assert_eq!(status, 2, "{out}\n{err}");
+        assert!(out.is_empty(), "{out}");
+        assert!(err.contains("lspcheck compare") && !err.contains("private"), "{err}");
+    }
+}
+
+#[test]
+fn compare_interrupted_last_mutation_case_in_both_directions() {
+    let profile = mutation_profile();
+    let args = ["--profile", profile.as_str(), "--mutate", "--only", "F1", "--mutation-cases", "1"];
+    let clean = run(&[], &args);
+    let interrupted = run(&["--fault", "exit-on-unbalanced"], &args);
+    assert_eq!((clean.status, interrupted.status), (0, 0));
+    expect(&clean, "F1", "pass");
+    expect(&interrupted, "F1", "pass");
+    for key in ["format", "seed", "cases", "cases_run"] {
+        assert_eq!(clean.report["mutation"][key], interrupted.report["mutation"][key], "{key}");
+    }
+    for key in ["cases", "cases_run"] {
+        assert_eq!(clean.report["mutation"][key], 1, "{key}");
+    }
+    assert!(clean.report["mutation"]["stopped"].is_null());
+    let reason = interrupted.report["mutation"]["stopped"].as_str().expect("interrupted run has stopped");
+    assert!(!reason.is_empty());
+    for (baseline, current) in [(&interrupted.report, &clean.report), (&clean.report, &interrupted.report)] {
+        let (status, out, err) = compare_reports(baseline, current, &[]);
+        assert_eq!(status, 2, "{out}\n{err}");
+        assert!(out.to_lowercase().contains("incomplete"), "{out}");
+        assert!(!out.contains(reason) && !err.contains(reason), "stop reason leaked:\n{out}\n{err}");
+    }
+}

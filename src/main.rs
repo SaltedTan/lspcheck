@@ -3,6 +3,7 @@
 
 use clap::{Parser, Subcommand};
 use lspcheck::checks::{self, Config};
+use lspcheck::compare;
 use lspcheck::process::{self, SENTINEL_ARG, ServerCommand};
 use lspcheck::profile;
 use lspcheck::replay;
@@ -101,6 +102,23 @@ struct Cli {
 enum Cmd {
     /// List every check with its basis and specification section.
     List,
+    /// Compare two saved JSON reports for new failures and lost coverage.
+    ///
+    /// Use reports from the same lspcheck version. No server is started.
+    /// Invalid or incompatible inputs exit 2. For comparable reports, a new
+    /// MUST failure exits 1 even if coverage is incomplete. Otherwise lost
+    /// coverage or an inconclusive run exits 2. Known failures are allowed.
+    Compare {
+        /// Reviewed report from an earlier run.
+        #[arg(value_name = "BASELINE.json")]
+        baseline: PathBuf,
+        /// Report from the run to check.
+        #[arg(value_name = "CURRENT.json")]
+        current: PathBuf,
+        /// Also fail on new SHOULD and POLICY failures.
+        #[arg(long)]
+        strict: bool,
+    },
     /// Re-run a recorded session against a server, without judging checks.
     Replay {
         /// The transcript to replay (a .jsonl file from --transcripts).
@@ -130,6 +148,24 @@ fn main() {
             println!("{:<3} {:<6} {}\n    {}", c.id, c.basis.label(), c.title, checks::spec_url(c));
         }
         return;
+    }
+    if let Some(Cmd::Compare { baseline, current, strict }) = cli.command {
+        match compare::files(&baseline, &current, strict) {
+            Ok(comparison) => {
+                for warning in comparison.warnings {
+                    let _ = writeln!(std::io::stderr().lock(), "warning: {warning}");
+                }
+                if let Err(e) = std::io::stdout().lock().write_all(comparison.summary.as_bytes()) {
+                    let _ = writeln!(std::io::stderr().lock(), "lspcheck compare: can't write the comparison: {e}");
+                    std::process::exit(2);
+                }
+                std::process::exit(comparison.status);
+            }
+            Err(e) => {
+                let _ = writeln!(std::io::stderr().lock(), "lspcheck compare: {e}");
+                std::process::exit(2);
+            }
+        }
     }
     if let Some(Cmd::Replay { transcript, server, timeout, exit_timeout, output }) = cli.command {
         if server.is_empty() {

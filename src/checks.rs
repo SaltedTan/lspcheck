@@ -25,7 +25,7 @@ use crate::session::{
 use crate::text::{self, ContentChange, Encoding, Position};
 use crate::transcript;
 use crate::transport;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -35,7 +35,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// Why a check exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Basis {
     /// A normative rule of the LSP or JSON-RPC specification.
@@ -272,7 +272,7 @@ pub fn spec_url(c: &CheckInfo) -> String {
     format!("{LSP}{}", c.spec)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
     Pass,
