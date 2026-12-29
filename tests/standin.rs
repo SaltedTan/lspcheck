@@ -1148,6 +1148,19 @@ test_each! { a_character_count_beside_another_fault_fails_f2:
 }
 
 #[test]
+fn deep_json_preserves_framing_but_leaves_message_checks_inconclusive() {
+    // Only the deep notification has non-ASCII bytes. It establishes F2,
+    // and J4's replies after it still count. The checks that need to know
+    // what the notification held can't pass.
+    let r = run(&["--fault", "deep-json-before-unknown-reply", "--fault", "ascii-escape"], &[]);
+    only_fails_unread_with(&r, &[], &["J1", "J2", "J3", "J5", "J7", "K2"]);
+    assert_eq!(r.status, 2, "{}", r.stdout);
+    for id in ["J3", "J5"] {
+        assert!(detail(&r, id).contains("recursion limit"), "{}", r.stdout);
+    }
+}
+
+#[test]
 fn a_correctly_counted_body_that_isnt_json_fails_f1_not_f2() {
     let r = fault("trailing-junk");
     only_fails_unread_at_initialize(&r, &["F1"]);

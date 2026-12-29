@@ -251,7 +251,8 @@ pub struct Message {
 }
 
 impl Message {
-    /// Parses a frame body. Returns `Err` when it isn't JSON at all.
+    /// Parses a frame body. Decoding can fail even for valid JSON, for
+    /// example at serde_json's nesting limit.
     pub fn parse(body: &[u8]) -> Result<Message, String> {
         let value: Value = serde_json::from_slice(body).map_err(|e| e.to_string())?;
         Ok(Message::classify(value))
@@ -279,6 +280,14 @@ impl Message {
             _ => None,
         }
     }
+}
+
+/// Check a rejected body without building a value. serde_json counts its
+/// recursion limit as a syntax error, but `IgnoredAny` walks nested values
+/// iteratively. It skips string contents, so check UTF-8 separately.
+pub(crate) fn check_json_syntax(body: &[u8]) -> Result<(), String> {
+    let text = std::str::from_utf8(body).map_err(|e| e.to_string())?;
+    serde_json::from_str::<serde::de::IgnoredAny>(text).map(|_| ()).map_err(|e| e.to_string())
 }
 
 fn classify_object(obj: &Map<String, Value>) -> Kind {
@@ -473,6 +482,17 @@ mod tests {
         }
         assert_eq!(integer_value(&n("-9223372036854775808")), Some(i64::MIN));
         assert_eq!(integer_value(&n("9223372036854775808")), None);
+    }
+
+    #[test]
+    fn syntax_is_checked_even_beyond_the_decoders_nesting_limit() {
+        let mut body = format!("{}0{}", "[".repeat(128), "]".repeat(128));
+        assert!(Message::parse(body.as_bytes()).is_err());
+        assert!(check_json_syntax(body.as_bytes()).is_ok());
+        body.pop();
+        assert!(check_json_syntax(body.as_bytes()).is_err());
+        assert!(check_json_syntax(b"\"\xff\"").is_err());
+        assert!(check_json_syntax(b"{}{}").is_err());
     }
 
     #[test]

@@ -20,6 +20,7 @@ group when lspcheck is stopped partway.
 Unreleased: a profile's [`[client].remove_capabilities`](#profiles-optional-toml) removes client capability paths
 before `[client.capabilities]` is merged; and F1 is `ERROR`, not `FAIL`, on a frame cut short once lspcheck has closed
 a running server's stdin to stop it, not only once it has signalled it.
+[F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -68,6 +69,12 @@ are to LSP 3.17 and JSON-RPC 2.0.
 | F7 | SHOULD | The legacy `charset=utf8` spelling is treated as UTF-8. |
 | F8 | SHOULD | A `Content-Type` the server sends declares UTF-8 (or the legacy `utf8`), the only supported charset. |
 
+When decoding a body fails, lspcheck checks that the declared bytes are UTF-8 and contain exactly one JSON value.
+This second pass checks syntax iteratively, so it can reach the end even when the decoder stopped at the 128th
+nested array or object. Invalid UTF-8 or JSON fails F1 and remains evidence for F2's length check. If the syntax
+is valid, the frame counts for F1 and its non-ASCII bytes count for F2. Only the message contents are missing.
+Checks that depend on them use the same arrival window as for a skipped frame. Inspection resumes at the next frame.
+
 F3 to F5 share the `framing` scenario, in the order F4, F3's first part, F5, F3's second part; F6 and F7 have a
 `content-type` scenario of their own, F6 first. Each starts a server: a server that refuses the optional `Content-Type`
 header often exits (terraform-ls 0.39.1 exits on F7's `charset=utf8`), and one that reads split or multibyte input
@@ -98,8 +105,8 @@ without an id read after `initialized` fails J3 too, since it can only answer a 
 it can't attribute to a cancel). The `not-json` scenario is excluded because its complete body is deliberately not JSON
 and a null-id ParseError is lawful there. A write of lspcheck's that stops partway through a frame may also get a
 null-id ParseError; a frame lspcheck skipped or couldn't read since `initialized`, or such a write, makes a pass an
-error. A frame lspcheck couldn't read anywhere (F1) also makes J1, J2, J5 or J7 an error rather than passing or
-reporting not exercised: it might have held what they judge.
+error. If lspcheck couldn't read a frame or decode its message in any scenario, J1, J2, J5 and J7 each report
+an error unless a violation was seen. The missing message might have held what they judge.
 
 A message with a request's id but no well-formed outcome ends lspcheck's wait for that request, so one such reply
 doesn't stall the waits after it. J5 fails it. A well-formed outcome is what J5 accepts: exactly one of `result` (any

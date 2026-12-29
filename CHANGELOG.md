@@ -15,6 +15,8 @@
 
 ### Fixed
 
+- F1 no longer fails a server for valid JSON nested 128 levels deep or more. F2 now counts non-ASCII text in
+  those frames too. Checks that need the message contents still report `error` when lspcheck can't decode them.
 - F1 no longer fails a server for a frame cut short because lspcheck closed its input at the end of a session. When
   lspcheck was slow to signal the server after closing its input, a server that exited at once was blamed for the
   unfinished frame; that is now inconclusive (`error`), as it already was when the signal came first.
