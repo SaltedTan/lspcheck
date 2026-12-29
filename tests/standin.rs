@@ -966,6 +966,7 @@ fn a_frame_unfinished_when_inspection_stops_makes_its_absence_inconclusive() {
     // lspcheck stops inspecting inside that frame. It may have held the reply.
     let r = run(&["--fault", "inflated-on-dollar-request", "--fault", "flood-on-shutdown"], &["--max-output-mib", "1"]);
     expect(&r, "J4", "error");
+    assert!(result_row(&r, "J4").get("causes").is_none());
     assert!(r.stdout.contains("a frame was still unfinished when lspcheck stopped inspecting"), "{}", r.stdout);
     assert!(!r.verdicts.values().any(|v| v == "fail"), "{}", r.stdout);
 }
@@ -1433,8 +1434,29 @@ fn replies_sent_before_their_requests_dont_count() {
 
 #[test]
 fn wrong_unknown_method_errors_fail_j4() {
-    only_fails(&fault("wrong-unknown-error"), &["J4"]);
-    only_fails(&fault("ignore-dollar-request"), &["J4"]);
+    let both = fault("wrong-unknown-error");
+    only_fails(&both, &["J4"]);
+    assert_eq!(result_row(&both, "J4")["causes"], serde_json::json!(["dollar:wrong-response", "plain:wrong-response"]));
+    let dollar = fault("ignore-dollar-request");
+    only_fails(&dollar, &["J4"]);
+    assert_eq!(result_row(&dollar, "J4")["causes"], serde_json::json!(["dollar:unanswered"]));
+}
+
+#[test]
+fn j4_does_not_blame_a_skipped_reply_beside_a_wrong_one() {
+    // The first request gets a wrong answer. Only a fully inspected wait
+    // can also establish that the second request went unanswered.
+    for (fault, causes) in [
+        ("big-dollar-reply", serde_json::json!(["plain:wrong-response"])),
+        ("ignore-dollar-request", serde_json::json!(["dollar:unanswered", "plain:wrong-response"])),
+    ] {
+        let r = run(
+            &["--fault", "wrong-unknown-error", "--fault", fault],
+            &["--only", "J4", "--max-frame-mib", "1", "--timeout", "2"],
+        );
+        expect(&r, "J4", "fail");
+        assert_eq!(result_row(&r, "J4")["causes"], causes, "{}", r.stdout);
+    }
 }
 
 #[test]
@@ -1444,6 +1466,7 @@ fn an_unanswered_request_that_couldnt_be_delivered_after_it_still_fails_j4() {
     // becoming an error because lspcheck couldn't send the second.
     let r = run(&["--fault", "exit-on-unknown-request"], &["--only", "J4"]);
     expect(&r, "J4", "fail");
+    assert_eq!(result_row(&r, "J4")["causes"], serde_json::json!(["plain:unanswered"]));
     assert!(r.stdout.contains("the server closed its stdout without responding"), "{}", r.stdout);
     assert!(r.stdout.contains("the server's stdin is closed"), "{}", r.stdout);
 }
@@ -1454,12 +1477,23 @@ fn j4_names_only_the_waits_it_read_in_full() {
     // during one wait only. That wait could have hidden a reply, so J4 names
     // the other as unanswered and says the first may have been answered
     // unseen, rather than calling the failure inconclusive.
-    for (name, unseen, read) in [
-        ("big-frame-on-first-unknown-request", "lspcheck/unknownRequest", "$/lspcheck/unknownRequest"),
-        ("big-frame-on-dollar-unknown-request", "$/lspcheck/unknownRequest", "lspcheck/unknownRequest"),
+    for (name, unseen, read, cause) in [
+        (
+            "big-frame-on-first-unknown-request",
+            "lspcheck/unknownRequest",
+            "$/lspcheck/unknownRequest",
+            "dollar:unanswered",
+        ),
+        (
+            "big-frame-on-dollar-unknown-request",
+            "$/lspcheck/unknownRequest",
+            "lspcheck/unknownRequest",
+            "plain:unanswered",
+        ),
     ] {
         let r = run(&["--fault", name], &["--only", "J4", "--max-frame-mib", "1"]);
         expect(&r, "J4", "fail");
+        assert_eq!(result_row(&r, "J4")["causes"], serde_json::json!([cause]));
         assert!(
             r.stdout.contains(&format!(
                 "no response came to request {read}; request {unseen} may have been answered unseen"
@@ -1681,6 +1715,55 @@ fn non_json_bodies_are_rejected_or_ignored_without_losing_service() {
     let r = fault("dies-on-bad-json");
     only_fails(&r, &["R1"]);
     expect(&r, "R1", "fail");
+}
+
+/// Runs R1 alone and compares its verdict and the causes in the JSON report,
+/// which leaves the field out when there are none.
+fn r1_causes(faults: &[&str], lspcheck_args: &[&str], verdict: &str, causes: &[&str]) -> Run {
+    let standin_args: Vec<&str> = faults.iter().flat_map(|name| ["--fault", name]).collect();
+    let r = run(&standin_args, &[&["--only", "R1"], lspcheck_args].concat());
+    expect(&r, "R1", verdict);
+    let want = (!causes.is_empty()).then(|| serde_json::json!(causes));
+    assert_eq!(result_row(&r, "R1").get("causes"), want.as_ref(), "{faults:?}\n{}", r.stdout);
+    r
+}
+
+#[test]
+fn r1_failures_record_their_cause() {
+    r1_causes(&["parse-error-wrong-code"], &[], "fail", &["wrong-response"]);
+    r1_causes(&["bad-json-reply-after-probe"], &[], "fail", &["wrong-response"]);
+    r1_causes(&["dies-on-bad-json"], &[], "fail", &["server-exit"]);
+    r1_causes(&["dies-on-probe-after-bad-json"], &[], "fail", &["server-exit"]);
+    let r = r1_causes(&["silent-on-probe-after-bad-json"], &["--timeout", "2"], "fail", &["unanswered"]);
+    assert!(r.stdout.contains("didn't answer a plain request after the non-JSON body"), "{}", r.stdout);
+}
+
+#[test]
+fn r1_records_lost_service_beside_a_wrong_response() {
+    // The stand-in answers the body before it reads the plain request, so
+    // both failures are seen whatever the timing.
+    let wrong = "parse-error-wrong-code";
+    for (lost, args, cause) in [
+        ("dies-on-probe-after-bad-json", &[][..], "server-exit"),
+        ("silent-on-probe-after-bad-json", &["--timeout", "2"][..], "unanswered"),
+    ] {
+        let r = r1_causes(&[wrong, lost], args, "fail", &[cause, "wrong-response"]);
+        assert!(r.stdout.contains("wasn't ParseError (-32700): error -32600"), "{}", r.stdout);
+    }
+    // A server that exits once it has answered the plain request kept serving.
+    r1_causes(&[wrong, "big-reply-then-exit"], &[], "fail", &["wrong-response"]);
+    // Over the limit, the answer is skipped: the exit isn't shown to have come
+    // before it, though the wrong response still fails.
+    r1_causes(&[wrong, "big-reply-then-exit"], &["--max-frame-mib", "1"], "fail", &["wrong-response"]);
+}
+
+#[test]
+fn r1_records_no_cause_without_a_failure() {
+    r1_causes(&[], &[], "pass", &[]);
+    r1_causes(&["silent-on-bad-json"], &[], "pass", &[]);
+    r1_causes(&["bad-json-reply-at-shutdown", "parse-error-wrong-code"], &[], "error", &[]);
+    // The skipped frame could have held the answer before the server exited.
+    r1_causes(&["big-reply-then-exit"], &["--max-frame-mib", "1"], "error", &[]);
 }
 
 #[test]
@@ -2128,6 +2211,7 @@ fn an_invalid_request_without_a_message_fails_l5() {
     only_fails(&r, &["J5", "L5"]);
     assert!(r.stdout.contains("an error whose message isn't a string"), "{}", r.stdout);
     assert!(r.stdout.contains("instead of InvalidRequest"), "{}", r.stdout);
+    assert_eq!(result_row(&r, "L5")["causes"], serde_json::json!(["wrong-response"]));
 }
 
 #[test]
@@ -2135,6 +2219,7 @@ fn answering_requests_after_shutdown_fails_l5() {
     let r = fault("post-shutdown-results");
     only_fails(&r, &["L5"]);
     assert_eq!(r.status, 0, "L5 is a SHOULD check");
+    assert_eq!(result_row(&r, "L5")["causes"], serde_json::json!(["wrong-response"]));
 }
 
 #[test]
@@ -2172,6 +2257,7 @@ fn exiting_on_shutdown_fails_l4_and_skips_l6() {
     expect(&r, "L4", "fail");
     expect(&r, "L5", "not-exercised");
     expect(&r, "L6", "not-exercised");
+    assert!(result_row(&r, "L5").get("causes").is_none());
     // An error LSP allows for shutdown doesn't excuse exiting before exit.
     let r = run(&["--fault", "exit-on-shutdown", "--fault", "shutdown-exception"], &["--only", "L4,L6"]);
     expect(&r, "L4", "fail");
@@ -2185,6 +2271,7 @@ fn an_answer_begun_before_shutdown_is_written_whole() {
     let (path, _keep) = profile(&format!("[client]\nconfiguration = {{ large = \"{}\" }}\n", "x".repeat(1 << 20)));
     let r = run(&["--fault", "slow-reader-at-startup"], &["--profile", path.to_str().unwrap(), "--only", "L5"]);
     expect(&r, "L5", "pass");
+    assert!(result_row(&r, "L5").get("causes").is_none());
 }
 
 #[test]
@@ -2194,6 +2281,7 @@ fn crashing_on_a_request_after_shutdown_fails_l5() {
     let r = fault("crash-after-shutdown");
     only_fails(&r, &["L5"]);
     assert!(r.stdout.contains("a request after shutdown went unanswered"), "{}", r.stdout);
+    assert_eq!(result_row(&r, "L5")["causes"], serde_json::json!(["unanswered"]));
 }
 
 /// The status comes from before exit was sent, so it says nothing about how
@@ -5882,6 +5970,39 @@ fn compare_checks_all_causes_even_when_the_first_was_known() {
     let (status, out, _) = compare_reports(&both.report, &one.report, &["--strict"]);
     assert_eq!(status, 0);
     assert_eq!(out, "1 known failure\n");
+}
+
+#[test]
+fn compare_j4_catches_a_newly_broken_plain_request() {
+    new_probe_failure("J4", "string-error-code", "wrong-unknown-error", "plain:wrong-response", 1);
+}
+
+#[test]
+fn compare_l5_catches_a_missing_reply_after_a_wrong_one() {
+    new_probe_failure("L5", "post-shutdown-results", "crash-after-shutdown", "unanswered", 0);
+}
+
+#[test]
+fn compare_r1_catches_an_exit_after_a_wrong_response() {
+    new_probe_failure("R1", "parse-error-wrong-code", "dies-on-bad-json", "server-exit", 0);
+}
+
+fn new_probe_failure(id: &str, old: &str, new: &str, cause: &str, default_status: i32) {
+    let before = run(&["--fault", old], &["--only", id]);
+    let after = run(&["--fault", new], &["--only", id]);
+    expect(&before, id, "fail");
+    expect(&after, id, "fail");
+    let compact = serde_json::from_str(&portable(&before.report).0).unwrap();
+    for reference in [&before.report, &compact] {
+        for (flags, expected) in [(&["--strict"][..], 1), (&[][..], default_status)] {
+            let (status, out, err) = compare_reports(reference, &after.report, flags);
+            assert_eq!(status, expected, "{id}: {out}\n{err}");
+            assert!(compare_row(&out, "NEW").contains(&format!("(new: {cause})")), "{out}");
+        }
+        let (status, out, err) = compare_reports(reference, &before.report, &["--strict"]);
+        assert_eq!(status, 0, "{out}\n{err}");
+        assert_eq!(out, "1 known failure\n");
+    }
 }
 
 #[test]

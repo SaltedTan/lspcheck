@@ -307,6 +307,10 @@ pub struct CheckResult {
     /// many examples fit in the detail. Empty for checks without codes.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub causes: BTreeSet<String>,
+    /// A missing answer is evidence only if its own wait was read in full,
+    /// even when another violation already establishes the failure.
+    #[serde(skip)]
+    pub(crate) pending_causes: Vec<(&'static str, Duration, Duration)>,
     /// For K1: the methods its own scenario judged. The mutation scenario's
     /// sample isn't counted. The JSON report says when it is given.
     #[serde(skip)]
@@ -411,6 +415,15 @@ impl CheckResult {
         // A verdict reached during the session that assumed nothing was
         // missed in its window.
         self.recheck(finish);
+        if self.verdict == Verdict::Fail {
+            for (code, from, to) in self.pending_causes.drain(..) {
+                if finish.incomplete_within(from, to).is_none() {
+                    self.causes.insert(code.into());
+                }
+            }
+        } else {
+            self.causes.clear();
+        }
     }
 
     /// The half of [`settle`](Self::settle) for a failure because expected
@@ -1517,6 +1530,7 @@ fn result(scenario: &'static str, id: &str, verdict: Verdict, detail: impl Into<
         verdict,
         detail: detail.into(),
         causes: BTreeSet::new(),
+        pending_causes: Vec::new(),
         methods: BTreeSet::new(),
         mutation_failure: false,
         scenario,
@@ -1685,6 +1699,18 @@ impl Ctx<'_> {
         self.report(id, Verdict::Fail, detail);
     }
 
+    fn cause(&mut self, code: &'static str) {
+        let r = self.results.last_mut().expect("just reported");
+        if r.verdict == Verdict::Fail {
+            r.causes.insert(code.into());
+        }
+    }
+
+    fn cause_if_complete(&mut self, code: &'static str, from: Duration, to: Duration) {
+        let r = self.results.last_mut().expect("just reported");
+        r.pending_causes.push((code, from, to));
+    }
+
     /// A failure because something expected never arrived, in reply to what
     /// lspcheck sent from `since` on.
     fn fail_absent(&mut self, id: &str, since: Duration, detail: impl Into<String>) {
@@ -1796,6 +1822,15 @@ impl Ctx<'_> {
     }
 }
 
+/// J4 and L5 each require a well-formed error with a particular code.
+fn unexpected_reply(m: &Message, expected: i64) -> Option<String> {
+    answer_problem(m).or_else(|| match &m.kind {
+        Kind::Response { outcome: Outcome::Error { code: Some(code), .. }, .. } if *code == expected => None,
+        Kind::Response { outcome, .. } => Some(describe_outcome(outcome)),
+        _ => unreachable!(),
+    })
+}
+
 /// Initialize, probe, shutdown, exit: the path every client takes.
 async fn lifecycle(ctx: &mut Ctx<'_>) {
     let since = ctx.s.elapsed();
@@ -1818,67 +1853,53 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
     }
 
     let t = ctx.cfg.request_timeout;
+    let mut j4 = result(ctx.scenario, "J4", Verdict::Pass, "");
     let mut wrong = Vec::new();
-    // Each delivered request that went unanswered: its method, what became of
-    // the wait, and the wait's window.
-    let mut missing: Vec<(&str, String)> = Vec::new();
-    let mut missing_windows = Vec::new();
+    let mut missing = Vec::new();
     let mut unsent = Vec::new();
-    for method in ["lspcheck/unknownRequest", "$/lspcheck/unknownRequest"] {
+    for (method, wrong_code, absent_code) in [
+        ("lspcheck/unknownRequest", "plain:wrong-response", "plain:unanswered"),
+        ("$/lspcheck/unknownRequest", "dollar:wrong-response", "dollar:unanswered"),
+    ] {
         let sent = ctx.s.elapsed();
         let reply = ctx.s.call(method, Some(json!({})), t).await;
         let waited = ctx.s.elapsed();
         match reply {
             Ok(m) => {
-                if let Some(why) = answer_problem(&m) {
+                if let Some(why) = unexpected_reply(&m, codes::METHOD_NOT_FOUND) {
                     wrong.push(format!("{method}: {why} instead of MethodNotFound"));
-                    continue;
-                }
-                match &m.kind {
-                    Kind::Response { outcome: Outcome::Error { code: Some(codes::METHOD_NOT_FOUND), .. }, .. } => {}
-                    Kind::Response { outcome, .. } => {
-                        wrong.push(format!("{method}: {} instead of MethodNotFound", describe_outcome(outcome)))
-                    }
-                    _ => unreachable!(),
+                    j4.causes.insert(wrong_code.into());
                 }
             }
             Err(e @ CallError::Wait(_)) => {
                 missing.push((method, format!("{method}: {}", describe_call_error(&e, t))));
-                missing_windows.push((sent, waited));
+                j4.pending_causes.push((absent_code, sent, waited));
             }
             Err(e @ CallError::Write(_)) => unsent.push(format!("{method}: {}", describe_call_error(&e, t))),
         }
     }
-    if !wrong.is_empty() {
-        // A reply seen directly stands; the rest can't explain it away.
-        let problems: Vec<&str> = wrong
-            .iter()
-            .map(String::as_str)
-            .chain(missing.iter().map(|(_, detail)| detail.as_str()))
-            .chain(unsent.iter().map(String::as_str))
-            .collect();
-        ctx.fail("J4", problems.join("; "));
-    } else if !missing.is_empty() {
-        let mut detail: Vec<&str> = missing.iter().map(|(_, detail)| detail.as_str()).collect();
-        detail.extend(unsent.iter().map(String::as_str));
-        ctx.fail("J4", detail.join("; "));
-        let r = ctx.results.last_mut().expect("just reported");
-        r.absent_at = missing_windows;
-        // Settling names only the requests whose waits lspcheck read in full
-        // if another's may have hidden a reply (which happens only when both
-        // requests were delivered, so `unsent` is empty then).
-        r.absent_detail = Some(AbsentDetail::all(
-            missing.iter().map(|(method, _)| (*method).to_string()).collect(),
-            "no response came to request ".into(),
-            String::new(),
-            "request ".into(),
-            String::new(),
-        ));
+    if !wrong.is_empty() || !missing.is_empty() {
+        // Missed output can excuse a missing reply, never a wrong reply we saw.
+        if wrong.is_empty() {
+            j4.absent_at = j4.pending_causes.iter().map(|&(_, from, to)| (from, to)).collect();
+            j4.absent_detail = Some(AbsentDetail::all(
+                missing.iter().map(|(method, _)| (*method).to_string()).collect(),
+                "no response came to request ".into(),
+                String::new(),
+                "request ".into(),
+                String::new(),
+            ));
+        }
+        let mut problems = wrong;
+        problems.extend(missing.into_iter().map(|(_, detail)| detail));
+        problems.extend(unsent);
+        j4.verdict = Verdict::Fail;
+        j4.detail = problems.join("; ");
     } else if !unsent.is_empty() {
-        ctx.report("J4", Verdict::Error, unsent.join("; "));
-    } else {
-        ctx.pass("J4");
+        j4.verdict = Verdict::Error;
+        j4.detail = unsent.join("; ");
     }
+    ctx.results.push(j4);
 
     finish_startup(ctx).await;
     let since = ctx.s.elapsed();
@@ -2038,6 +2059,17 @@ async fn not_json(ctx: &mut Ctx<'_>) {
         ctx.report_judged("R1", since, shutdown_at, |missed| {
             (Verdict::Fail, format!("{detail}{}", missed.map_or(String::new(), |why| format!("; {why}"))))
         });
+        ctx.cause("wrong-response");
+        // The wrong response stands whatever lspcheck missed, but losing the
+        // plain request's answer is a second failure only on the terms it
+        // would be alone: complete evidence if the request was delivered, an
+        // observed exit if it wasn't.
+        match (reply, status) {
+            (Err(CallError::Wait(_)), Some(_)) => ctx.cause_if_complete("server-exit", probed, to),
+            (Err(CallError::Wait(_)), None) => ctx.cause_if_complete("unanswered", probed, to),
+            (Err(CallError::Write(_)), Some(_)) => ctx.cause("server-exit"),
+            (Err(CallError::Write(_)), None) | (Ok(_), _) => {}
+        }
         return;
     }
 
@@ -2076,6 +2108,7 @@ async fn not_json(ctx: &mut Ctx<'_>) {
                 CallError::Wait(_) => ctx.fail_absent_between("R1", probed, to, detail),
                 CallError::Write(_) => ctx.fail("R1", detail),
             }
+            ctx.cause("server-exit");
         }
         (Err(error), None) => {
             let detail = format!(
@@ -2083,7 +2116,10 @@ async fn not_json(ctx: &mut Ctx<'_>) {
                 describe_call_error(&error, t)
             );
             match error {
-                CallError::Wait(_) => ctx.fail_absent_between("R1", probed, to, detail),
+                CallError::Wait(_) => {
+                    ctx.fail_absent_between("R1", probed, to, detail);
+                    ctx.cause("unanswered");
+                }
                 CallError::Write(_) => ctx.report("R1", Verdict::Error, detail),
             }
         }
@@ -2626,27 +2662,22 @@ async fn after_shutdown(ctx: &mut Ctx<'_>) {
     let since = ctx.s.elapsed();
     match ctx.s.call("workspace/symbol", Some(json!({"query": ""})), t).await {
         Ok(m) => {
-            if let Some(why) = answer_problem(&m) {
+            if let Some(why) = unexpected_reply(&m, codes::INVALID_REQUEST) {
                 ctx.fail("L5", format!("a request after shutdown got {why} instead of InvalidRequest"));
+                ctx.cause("wrong-response");
             } else {
-                match &m.kind {
-                    Kind::Response { outcome: Outcome::Error { code: Some(codes::INVALID_REQUEST), .. }, .. } => {
-                        ctx.pass("L5")
-                    }
-                    Kind::Response { outcome, .. } => ctx.fail(
-                        "L5",
-                        format!("a request after shutdown got {} instead of InvalidRequest", describe_outcome(outcome)),
-                    ),
-                    _ => unreachable!(),
-                }
+                ctx.pass("L5");
             }
         }
-        Err(e) => ctx.fail_call(
-            "L5",
-            since,
-            format!("a request after shutdown went unanswered ({})", describe_call_error(&e, t)),
-            &e,
-        ),
+        Err(e) => {
+            ctx.fail_call(
+                "L5",
+                since,
+                format!("a request after shutdown went unanswered ({})", describe_call_error(&e, t)),
+                &e,
+            );
+            ctx.cause("unanswered");
+        }
     }
     if ctx.s.notify("exit", None).await.is_ok() {
         let _ = ctx.s.serve_until_exit(Instant::now() + ctx.cfg.exit_timeout).await;

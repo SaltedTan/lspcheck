@@ -100,6 +100,9 @@ fn k1_method(name: &str) -> bool {
 fn valid_cause(id: &str, code: &str) -> bool {
     match id {
         "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
+        "J4" => {
+            matches!(code, "plain:wrong-response" | "plain:unanswered" | "dollar:wrong-response" | "dollar:unanswered")
+        }
         "J5" => matches!(
             code,
             "batch"
@@ -126,7 +129,32 @@ fn valid_cause(id: &str, code: &str) -> bool {
             }
             _ => false,
         },
+        "L5" => matches!(code, "wrong-response" | "unanswered"),
+        "R1" => matches!(code, "wrong-response" | "server-exit" | "unanswered"),
         _ => false,
+    }
+}
+
+impl Row {
+    fn valid_causes(&self) -> bool {
+        if self.causes.is_empty() {
+            return true;
+        }
+        if self.verdict != Verdict::Fail || !self.causes.iter().all(|code| valid_cause(&self.id, code)) {
+            return false;
+        }
+        // Each of these requests has only one outcome. R1 can also have
+        // a separate violation for the reply to the malformed body.
+        let has = |code: &str| self.causes.iter().any(|c| c == code);
+        match self.id.as_str() {
+            "J4" => {
+                !(has("plain:wrong-response") && has("plain:unanswered")
+                    || has("dollar:wrong-response") && has("dollar:unanswered"))
+            }
+            "L5" => self.causes.len() == 1,
+            "R1" => !(has("server-exit") && has("unanswered")),
+            _ => true,
+        }
     }
 }
 
@@ -208,9 +236,7 @@ impl Report {
             if !valid_id(&row.id) {
                 return Err("invalid check ID".into());
             }
-            if !row.causes.is_empty()
-                && (row.verdict != Verdict::Fail || !row.causes.iter().all(|code| valid_cause(&row.id, code)))
-            {
+            if !row.valid_causes() {
                 return Err(format!("invalid failure causes for {}", row.id));
             }
             if row.mutation_failure && (row.id != "K1" || self.mutation.is_none() || row.causes.is_empty()) {
@@ -766,6 +792,9 @@ mod tests {
             ("J2", Fail, json!(["duplicate-reply", "unsent-id", "duplicate-reply"])),
             ("J2", Fail, json!([{"unsent-id":null}])),
             ("J2", Fail, json!(["private | text"])),
+            ("J4", Fail, json!(["private:wrong-response"])),
+            ("J4", Fail, json!(["plain:unanswered", "plain:wrong-response"])),
+            ("J4", Fail, json!(["dollar:wrong-response", "dollar:unanswered"])),
             ("J5", Fail, json!(["duplicate-reply"])),
             ("K1", Fail, json!(["textDocument/hover at 1:1"])),
             ("K1", Fail, json!(["textDocument/hover\nprivate"])),
@@ -774,11 +803,19 @@ mod tests {
             ("K2", Fail, json!(["request:window/logMessage"])),
             ("K2", Fail, json!(["result:shutdown"])),
             ("K2", Fail, json!(["result:textDocument/hover\nprivate"])),
+            ("L5", Fail, json!(["server-exit"])),
+            ("L5", Fail, json!(["wrong-response", "unanswered"])),
+            ("R1", Fail, json!(["server-exit", "unanswered"])),
+            ("R1", Fail, json!(["wrong-response\nprivate"])),
             ("F1", Fail, json!(["unsent-id"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
         }
+        read("J4", Fail, json!(["plain:unanswered", "dollar:wrong-response"])).unwrap();
+        read("J4", Fail, json!(["dollar:unanswered", "plain:wrong-response"])).unwrap();
         read("K2", Fail, json!(["request:workspace/configuration", "result:textDocument/hover"])).unwrap();
+        read("R1", Fail, json!(["wrong-response", "server-exit"])).unwrap();
+        read("R1", Fail, json!(["wrong-response", "unanswered"])).unwrap();
     }
 
     #[test]

@@ -446,6 +446,7 @@ mod tests {
             verdict,
             detail: detail.into(),
             causes: Default::default(),
+            pending_causes: Vec::new(),
             methods: Default::default(),
             mutation_failure: false,
             scenario: "test",
