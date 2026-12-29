@@ -9,6 +9,7 @@
 
 pub mod capabilities;
 pub mod checks;
+pub mod compare;
 pub mod documents;
 pub mod message;
 pub mod metamodel;

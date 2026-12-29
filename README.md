@@ -83,6 +83,24 @@ versions, and the [changelog](CHANGELOG.md) says which. The exit status fails th
       --transcripts lspcheck-transcripts -- ./build/my-server --stdio
 ```
 
+### Compare with a baseline
+
+If your server has known failures, you can make CI catch new ones while you work through the backlog.
+Build the current source with `cargo build --locked` for this command. The v0.8.0 release can produce the
+reports but doesn't include `compare`.
+
+```sh
+target/debug/lspcheck compare baseline.json current.json
+```
+
+Save both reports with `--json` using the same lspcheck binary, profile and check selection. Review the
+baseline before trusting it. The comparison reads the files offline and matches checks by ID. A new
+`MUST` failure fails the job even if another check was fixed. A repeated failure counts as known.
+Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
+
+See the [worked example and CI script](docs/regression-comparison.md) for how to handle a server run
+that exits 1, missing checks and incomplete reports.
+
 ## Use
 
 ```sh
@@ -97,8 +115,8 @@ lspcheck list                            # every check, with its specification s
 ```
 
 `--json` writes a versioned machine-readable report, `--junit` a JUnit XML report for CI test tabs,
-and `--markdown` a summary table for a CI step summary. Any combination may be given; these flags apply to checks,
-not `replay`. Report files are overwritten; a write failure prints a diagnostic and exits with status 2.
+and `--markdown` a summary table for a CI step summary. You can combine these flags when running checks.
+Report files are overwritten. A write failure prints a diagnostic and exits with status 2.
 With `--transcripts`, terminal, JUnit and Markdown reports point to the evidence for failed or errored checks.
 See the [report format reference](docs/design.md#report) for verdict mappings, `--strict` in JUnit, escaping and
 transcript references.
@@ -395,9 +413,14 @@ not leaving child processes behind.
 
 ### Exit status
 
+A server run returns one of three statuses.
+
 - **0:** no `MUST` check failed.
 - **1:** a `MUST` check failed, or with `--strict`, any check failed.
 - **2:** a usage or report-writing error, or an `ERROR` verdict with no `MUST` failure.
+
+For [`compare`](docs/regression-comparison.md#exit-status), only new failures count. A lost or removed
+check also blocks CI, even if the current run reports fewer failures.
 
 Some servers refuse to initialize without project files or settings. lspcheck reports that as `ERROR`, with the
 server's message, rather than as a failure; a [profile](#profiles) can give the server what it needs.

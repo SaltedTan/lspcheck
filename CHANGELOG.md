@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- [`lspcheck compare`](docs/regression-comparison.md) compares two saved JSON reports by check ID.
+  CI can now catch new failures and lost coverage while allowing known failures to remain.
+
 ## 0.8.0 (2026-12-29)
 
 lspcheck now checks for leftover server processes on Windows. Profiles can remove individual client

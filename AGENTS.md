@@ -22,6 +22,7 @@ lifecycle, and whether it leaves processes behind. Read the [README](README.md) 
 | `src/documents.rs` | The documents lspcheck opens, the texts a position may refer to, and D1's judging. |
 | `src/profile.rs` | `--profile`: reading and validating the TOML, the workspace files, and merging with the flags. |
 | `src/report.rs`, `src/transcript.rs` | Reports; JSON Lines transcripts. |
+| `src/compare.rs` | Offline comparison of saved JSON reports, coverage changes and exit status. |
 | `src/bin/standin.rs` | `lspcheck-standin`, a correct test server with faults switched on one at a time. |
 | `examples/profiles/` | Example profiles for stock servers, each with a tiny project and a `[document]`. |
 | `ci/stock-servers/` | Expected verdicts of pinned stock servers, compared by `.github/workflows/stock-servers.yml`. |
