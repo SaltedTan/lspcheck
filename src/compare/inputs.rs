@@ -114,7 +114,7 @@ impl Mutation {
 pub(super) struct Header {
     format: u32,
     #[serde(skip)]
-    known: Option<Inputs>,
+    pub(super) known: Option<Inputs>,
 }
 
 impl Header {
@@ -130,8 +130,13 @@ impl Header {
             inputs: Object<Inputs>,
         }
         let record: Record = serde_json::from_str(text).map_err(|_| "invalid inputs record")?;
-        let inputs = record.inputs.0;
-        if inputs.large_document_mib == 0
+        *self = Self::validated(record.inputs.0, ran_mutation)?;
+        Ok(())
+    }
+
+    pub(super) fn validated(inputs: Inputs, ran_mutation: bool) -> Result<Self, &'static str> {
+        if inputs.format != FORMAT
+            || inputs.large_document_mib == 0
             || [inputs.request_timeout_ms, inputs.startup_timeout_ms, inputs.exit_timeout_ms]
                 .into_iter()
                 .any(|ms| ms > std::time::Duration::MAX.as_millis())
@@ -140,8 +145,7 @@ impl Header {
         {
             return Err("invalid inputs record");
         }
-        self.known = Some(inputs);
-        Ok(())
+        Ok(Self { format: FORMAT, known: Some(inputs) })
     }
 }
 

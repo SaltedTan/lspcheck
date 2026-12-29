@@ -49,4 +49,8 @@ workflow's version, checksum and both baseline paths together. This keeps the ol
 until the matching report is available on the base branch.
 
 The example uses the [v0.9.0 release](https://github.com/SaltedTan/lspcheck/releases/tag/v0.9.0),
-which compares verdicts by check ID and requires two reports from the same lspcheck version.
+which compares verdicts by check ID and requires two full reports from the same lspcheck version.
+[Portable baselines](../../docs/portable-baselines.md) require a newer build. When upgrading, repeat
+steps 2 and 3 with the new binary, then run
+`lspcheck baseline "$dir/report.json" --output baseline-next.json`. Review the exported file in step 4
+and keep the full report private. Use the same new binary and filename in CI.

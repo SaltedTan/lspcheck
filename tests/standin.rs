@@ -5906,7 +5906,19 @@ fn compare_interrupted_last_mutation_case_in_both_directions() {
     assert!(clean.report["mutation"]["stopped"].is_null());
     let reason = interrupted.report["mutation"]["stopped"].as_str().expect("interrupted run has stopped");
     assert!(!reason.is_empty());
-    for (baseline, current) in [(&interrupted.report, &clean.report), (&clean.report, &interrupted.report)] {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("reference.json");
+    let output = dir.path().join("baseline.json");
+    std::fs::write(&input, serde_json::to_vec(&interrupted.report).unwrap()).unwrap();
+    let refused = run_baseline(&input, &output);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(!output.exists() && refused.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&refused.stderr).contains(reason));
+
+    let compact = serde_json::from_str(&portable(&clean.report).0).unwrap();
+    for (baseline, current) in
+        [(&interrupted.report, &clean.report), (&clean.report, &interrupted.report), (&compact, &interrupted.report)]
+    {
         let (status, out, err) = compare_reports(baseline, current, &[]);
         assert_eq!(status, 2, "{out}\n{err}");
         assert!(out.to_lowercase().contains("incomplete"), "{out}");
@@ -6088,4 +6100,108 @@ fn compare_inputs_warns_when_mutation_steps_change_in_place() {
         assert_eq!(status, 0, "{out}\n{err}");
         assert!(err.contains("mutation.steps") && !err.contains("probes"), "{err}");
     }
+}
+
+// --- portable baselines -----------------------------------------------------
+
+fn run_baseline(reference: &std::path::Path, output: &std::path::Path) -> std::process::Output {
+    let mut cmd = Command::new(LSPCHECK);
+    cmd.arg("baseline").arg(reference).arg("--output").arg(output);
+    output_with_watchdog(&mut cmd)
+}
+
+fn portable(report: &Value) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("reference.json");
+    let output = dir.path().join("baseline.json");
+    std::fs::write(&input, serde_json::to_vec(report).unwrap()).unwrap();
+    let out = run_baseline(&input, &output);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    (std::fs::read_to_string(output).unwrap(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn portable_baseline_records_failures_without_private_details() {
+    let mut reference = run(&["--fault", "reply-twice"], &["--only", "J2,L3,L4"]).report;
+    let (bytes, summary) = portable(&reference);
+    assert_eq!(summary, "3 checks, accepted failures: J2\n");
+    let baseline: Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(baseline["schema"], "lspcheck-baseline-v1");
+    assert_eq!(baseline["results"][0]["causes"], serde_json::json!(["duplicate-reply"]));
+    reference["server"] = serde_json::json!(["PRIVATE"]);
+    reference["profile"] = "PRIVATE".into();
+    reference["results"][0]["detail"] = "PRIVATE".into();
+    assert_eq!(portable(&reference), (bytes, summary));
+    let (status, out, err) = compare_reports(&baseline, &reference, &["--strict"]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert_eq!(out, "1 known failure, 2 unchanged\n");
+    assert!(err.is_empty(), "{err}");
+
+    let (status, out, err) = compare_reports(&reference, &baseline, &[]);
+    assert_eq!(status, 2);
+    assert!(out.is_empty() && !err.is_empty() && !err.contains("PRIVATE"), "{out}\n{err}");
+}
+
+#[test]
+fn portable_baseline_catches_regressions_fixes_and_lost_coverage() {
+    let only = ["--only", "J2,L3,L4"];
+    let reference = run(&["--fault", "reinitialize"], &only);
+    let baseline = serde_json::from_str(&portable(&reference.report).0).unwrap();
+    let current = run(&["--fault", "reply-twice"], &only);
+    let (status, out, err) = compare_reports(&baseline, &current.report, &["--strict"]);
+    assert_eq!(status, 1, "{out}\n{err}");
+    assert!(compare_row(&out, "REGRESSION").contains("J2"), "{out}");
+    assert!(compare_row(&out, "FIXED").contains("L3"), "{out}");
+    assert!(err.is_empty(), "{err}");
+
+    let narrower = run(&[], &["--only", "L4"]);
+    let (status, out, err) = compare_reports(&baseline, &narrower.report, &[]);
+    assert_eq!(status, 2, "{out}\n{err}");
+    assert!(out.contains("2 removed"), "{out}");
+}
+
+#[test]
+fn portable_baseline_refuses_existing_output_paths() {
+    let reference = run(&["--fault", "reinitialize"], &["--only", "J2,L3,L4"]);
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("reference.json");
+    std::fs::write(&input, serde_json::to_vec(&reference.report).unwrap()).unwrap();
+    let original = std::fs::read(&input).unwrap();
+    let refused = |output: &std::path::Path, what: &str| {
+        let out = run_baseline(&input, output);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{what}: {err}");
+        assert!(out.stdout.is_empty() && err.contains("--output") && !err.contains(&*dir.path().to_string_lossy()));
+        assert_eq!(std::fs::read(&input).unwrap(), original, "{what} changed the input");
+    };
+
+    refused(&input, "same input");
+
+    let existing = dir.path().join("existing.json");
+    std::fs::write(&existing, b"keep me").unwrap();
+    refused(&existing, "existing output");
+    assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+
+    let hard = dir.path().join("hard.json");
+    std::fs::hard_link(&input, &hard).unwrap();
+    refused(&hard, "hard link");
+    assert_eq!(std::fs::read(&hard).unwrap(), original);
+
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("symlink.json");
+        std::os::unix::fs::symlink(&input, &link).unwrap();
+        refused(&link, "symlink to input");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        let dangling = dir.path().join("dangling.json");
+        std::os::unix::fs::symlink(dir.path().join("missing.json"), &dangling).unwrap();
+        refused(&dangling, "dangling symlink");
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+    }
+
+    let missing = dir.path().join("missing/out.json");
+    let out = run_baseline(&input, &missing);
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!missing.exists());
 }

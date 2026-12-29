@@ -1,0 +1,449 @@
+// Copyright 2026 The lspcheck Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+//! The portable format has a closed vocabulary. Keep the full report reader
+//! permissive for comparisons between older releases.
+
+use super::{Host, Mutation, Object, Report, Row, inputs, read};
+use crate::checks::{Area, CATALOGUE, Verdict};
+use crate::{metamodel, mutation, profile};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+use std::path::Path;
+
+const SCHEMA: &str = "lspcheck-baseline-v1";
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Only these fields can leave the reference report. In particular, neither
+/// the command nor any diagnostic is part of a baseline.
+#[derive(Serialize, Deserialize)]
+pub struct Baseline {
+    schema: String,
+    lspcheck: String,
+    host: Object<Host>,
+    inputs: Object<inputs::Inputs>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    mutation: Option<Object<Plan>>,
+    results: Vec<Object<Row>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Plan {
+    format: u32,
+    seed: u64,
+    cases: u64,
+}
+
+impl Baseline {
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        Self::create(&read(path)?)
+    }
+
+    fn create(text: &str) -> Result<Self, String> {
+        let mut report = full_report(text)?;
+        validate_reference(&report)?;
+        report.index()?;
+        report.results.sort_by_key(catalogue_order);
+        Ok(Self {
+            schema: SCHEMA.into(),
+            lspcheck: VERSION.into(),
+            host: report.host.expect("validated host"),
+            inputs: Object(report.inputs.and_then(|Object(h)| h.known).expect("validated settings")),
+            mutation: report.mutation.map(|Object(m)| Object(Plan { format: m.format, seed: m.seed, cases: m.cases })),
+            results: report.results,
+        })
+    }
+
+    pub fn summary(&self) -> String {
+        let failures: Vec<_> =
+            self.results.iter().filter(|Object(r)| r.verdict == Verdict::Fail).map(|Object(r)| r.id.as_str()).collect();
+        let count = self.results.len();
+        let checks = if count == 1 { "check" } else { "checks" };
+        let accepted = if failures.is_empty() { "none".into() } else { failures.join(", ") };
+        format!("{count} {checks}, accepted failures: {accepted}")
+    }
+
+    fn parse(text: &str) -> Result<Report, String> {
+        // Decode the original text first so duplicate fields can't disappear
+        // into a map. A compact file must round-trip without dropping even a
+        // nested field. Full reports, in contrast, can add unrelated fields.
+        let Object(b): Object<Self> = serde_json::from_str(text).map_err(|_| "invalid portable baseline")?;
+        let original: serde_json::Value = serde_json::from_str(text).map_err(|_| "invalid portable baseline")?;
+        if original != serde_json::to_value(&b).expect("baseline serializes") {
+            return Err("unexpected baseline field or unsorted failure causes".into());
+        }
+        if !b.results.is_sorted_by_key(catalogue_order) {
+            return Err("baseline checks must be in catalogue order".into());
+        }
+        let inputs = inputs::Header::validated(b.inputs.0, b.mutation.is_some())?;
+        let report = Report {
+            schema: b.schema,
+            lspcheck: b.lspcheck,
+            server: None,
+            profile: None,
+            host: Some(b.host),
+            inputs: Some(Object(inputs)),
+            mutation: b.mutation.map(|Object(m)| {
+                Object(Mutation { format: m.format, seed: m.seed, cases: m.cases, cases_run: m.cases, stopped: None })
+            }),
+            results: b.results,
+        };
+        validate_common(&report)?;
+        validate_reference(&report)?;
+        Ok(report)
+    }
+}
+
+pub(super) fn reference(text: &str) -> Result<Report, String> {
+    #[derive(Deserialize)]
+    struct Schema {
+        schema: String,
+    }
+    // Keep the ordinary report path unchanged, including its diagnostics.
+    Report::parse(text).or_else(|error| {
+        if serde_json::from_str::<Object<Schema>>(text).is_ok_and(|Object(h)| h.schema == SCHEMA) {
+            Baseline::parse(text)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn catalogue_order(Object(row): &Object<Row>) -> Option<usize> {
+    CATALOGUE.iter().position(|check| check.id == row.id)
+}
+
+pub(super) fn full_report(text: &str) -> Result<Report, String> {
+    let report = Report::parse(text)?;
+    serde_json::from_str::<UniqueKeys>(text).map_err(|_| "duplicate field or invalid JSON")?;
+    validate_common(&report)?;
+    Ok(report)
+}
+
+// Validate the catalogue before index() can name any ID in a diagnostic.
+// A syntactically valid ID alone could contain arbitrary private text.
+fn validate_common(report: &Report) -> Result<(), &'static str> {
+    if report.lspcheck != VERSION {
+        return Err("use a report and baseline made with this lspcheck version");
+    }
+    if !report.host.as_ref().is_some_and(|Object(h)| {
+        matches!(h.os.as_str(), "linux" | "macos" | "windows") && matches!(h.arch.as_str(), "x86_64" | "aarch64")
+    }) {
+        return Err("missing or unrecognised host");
+    }
+    if report.inputs.as_ref().is_none_or(|Object(h)| h.known.is_none()) {
+        return Err("missing or unsupported run settings");
+    }
+    if let Some(Object(m)) = &report.mutation
+        && (m.format != mutation::FORMAT || !(1..=profile::MAX_CASES).contains(&m.cases))
+    {
+        return Err("invalid mutation plan");
+    }
+    for row in report.rows() {
+        let check = CATALOGUE.iter().find(|c| c.id == row.id).ok_or("unknown check ID")?;
+        if row.basis != check.basis {
+            return Err("check basis differs from the catalogue");
+        }
+        // A skipped scenario or a failure to start can precede the plan.
+        if check.area == Area::Mutation
+            && report.mutation.is_none()
+            && !matches!(row.verdict, Verdict::Skip | Verdict::Error)
+        {
+            return Err("mutation check without a mutation plan");
+        }
+        // K2 can only see a result for a request the client could send.
+        // The full-report comparator accepts older codes in either direction.
+        if row.id == "K2"
+            && row.causes.iter().filter_map(|code| code.strip_prefix("result:")).any(|method| {
+                metamodel::model()
+                    .requests
+                    .get(method)
+                    .is_some_and(|r| r.message_direction == metamodel::Direction::ServerToClient)
+            })
+        {
+            return Err("K2 result for a server-only request");
+        }
+    }
+    Ok(())
+}
+
+fn validate_reference(report: &Report) -> Result<(), String> {
+    if report.interrupted() {
+        return Err("the reference mutation run was interrupted".into());
+    }
+    for row in report.rows() {
+        if row.verdict == Verdict::Error {
+            return Err(format!("{} reported ERROR. Resolve it before accepting a baseline.", row.id));
+        }
+        if row.verdict == Verdict::Fail && matches!(row.id.as_str(), "J2" | "J5" | "K2") && row.causes.is_empty() {
+            return Err(format!("{} lacks failure causes. Rerun the reference server.", row.id));
+        }
+    }
+    if !report.has_verdict() {
+        return Err("the reference has no PASS or FAIL verdicts".into());
+    }
+    Ok(())
+}
+
+// Serde's derived reader detects duplicate known fields. Check keys in
+// ignored data too, without retaining private values or decoding a value tree.
+struct UniqueKeys;
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(Self)
+    }
+}
+
+impl<'de> Visitor<'de> for UniqueKeys {
+    type Value = Self;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON with distinct object keys")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self, M::Error> {
+        let mut names = HashSet::new();
+        while let Some(name) = map.next_key::<String>()? {
+            if !names.insert(name) {
+                return Err(serde::de::Error::custom("duplicate key"));
+            }
+            map.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Self, S::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compare::compare;
+    use serde_json::{Value, json};
+
+    fn report() -> Value {
+        json!({
+            "schema": crate::report::SCHEMA, "lspcheck": VERSION,
+            "host":{"os":"linux","arch":"x86_64"},
+            "server":["PRIVATE"],"profile":"PRIVATE",
+            "inputs":{
+                "format":1, "startup_timeout_ms":30000, "request_timeout_ms":10000,
+                "exit_timeout_ms":std::time::Duration::MAX.as_millis(),
+                "max_frame_bytes":67108864, "max_output_bytes":268435456, "large_document_mib":4,
+                "descendant_allowlist":false,
+                "mutation":{
+                    "steps":2, "operators":["rename","fragment"], "max_document_bytes":65536,
+                    "requests":["textDocument/hover"], "requests_per_step":4, "run_timeout_ms":3600000,
+                    "probes":["publishDiagnostics"], "settle_timeout_ms":30000, "recovery_timeout_ms":20000,
+                    "expect":"observe", "no_errors":false
+                }
+            },
+            "mutation":{"format":1,"seed":u64::MAX,"cases":1,"cases_run":1,"stopped":null,
+                "messages":{"first":["PRIVATE"]}},
+            "results":[
+                {"id":"J2","basis":"MUST","verdict":"fail","causes":["unsent-id","duplicate-reply"]},
+                {"id":"L3","basis":"POLICY","verdict":"skip"},
+                {"id":"L4","basis":"MUST","verdict":"not-exercised"}
+            ]
+        })
+    }
+
+    fn project(doc: &Value) -> Value {
+        json!(Baseline::create(&doc.to_string()).unwrap())
+    }
+
+    fn check(baseline: &Value, current: &Value) -> Result<Value, String> {
+        let before = reference(&baseline.to_string())?;
+        let after = full_report(&current.to_string())?;
+        compare(&before, &after, true).map(|c| json!(c))
+    }
+
+    #[test]
+    fn only_public_fields_survive_in_catalogue_order() {
+        let mut doc = report();
+        let expected = project(&doc);
+        assert_eq!(expected["mutation"], json!({"format":1, "seed":u64::MAX,"cases":1}));
+        assert_eq!(expected["inputs"], doc["inputs"]);
+        assert_eq!(expected["results"][0]["causes"], json!(["duplicate-reply", "unsent-id"]));
+        assert_eq!(expected["results"][1], doc["results"][1]);
+        assert_eq!(expected["results"][2], doc["results"][2]);
+        assert!(!expected.to_string().contains("PRIVATE"));
+        for path in ["", "/host", "/inputs", "/inputs/mutation", "/mutation", "/results/0"] {
+            doc.pointer_mut(path).unwrap()["future"] = json!({"PRIVATE":[false, -1, 0.25, null]});
+            assert_eq!(project(&doc), expected);
+            let mut extra = expected.clone();
+            extra.pointer_mut(path).unwrap()["future"] = json!("PRIVATE");
+            assert!(!check(&extra, &doc).unwrap_err().contains("PRIVATE"), "{path}");
+        }
+        doc["results"].as_array_mut().unwrap().reverse();
+        assert_eq!(project(&doc), expected);
+        assert_eq!(check(&expected, &doc).unwrap()["status"], 0);
+    }
+
+    #[test]
+    fn invalid_evidence_is_refused_without_echoing_input() {
+        let baseline = project(&report());
+        for (path, invalid) in [
+            ("/host", Value::Null),
+            ("/host/os", json!("PRIVATE")),
+            ("/host/arch", json!("PRIVATE")),
+            ("/lspcheck", json!("PRIVATE")),
+            ("/inputs", Value::Null),
+            ("/inputs/format", json!(2)),
+            ("/inputs/mutation", Value::Null),
+            ("/inputs/mutation/operators", json!(["PRIVATE"])),
+            ("/inputs/mutation/requests", json!(["PRIVATE"])),
+            ("/inputs/mutation/probes", json!(["PRIVATE"])),
+            ("/inputs/mutation/expect", json!("PRIVATE")),
+            ("/mutation/format", json!(2)),
+            ("/mutation/cases", json!(profile::MAX_CASES + 1)),
+            ("/mutation/seed", json!(-1)),
+            ("/results/0/id", json!("PRIVATE7")),
+            ("/results/0/basis", json!("POLICY")),
+            ("/results/0/causes", json!(["PRIVATE"])),
+            ("/results/0/causes", json!(["unsent-id", "unsent-id"])),
+            ("/results/1", report()["results"][0].clone()),
+        ] {
+            let mut doc = report();
+            let mut compact = baseline.clone();
+            *doc.pointer_mut(path).unwrap() = invalid.clone();
+            *compact.pointer_mut(path).unwrap() = invalid;
+            for error in [
+                Baseline::create(&doc.to_string()).err().expect(path),
+                check(&compact, &report()).expect_err(path),
+                check(&baseline, &doc).expect_err(path),
+            ] {
+                assert!(!error.contains("PRIVATE"), "{path}: {error}");
+            }
+        }
+    }
+
+    fn plain_report() -> Value {
+        let mut doc = report();
+        doc["mutation"] = Value::Null;
+        doc["inputs"]["mutation"] = Value::Null;
+        doc["results"] = json!([{"id":"F1","basis":"MUST","verdict":"pass"}]);
+        doc
+    }
+
+    #[test]
+    fn only_skips_and_startup_errors_make_sense_without_a_mutation_plan() {
+        for id in ["M1", "M2", "M3"] {
+            let mut doc = plain_report();
+            doc["results"].as_array_mut().unwrap().push(json!({"id":id,"basis":"POLICY","verdict":"skip"}));
+            let baseline = project(&doc);
+            assert_eq!(check(&baseline, &doc).unwrap()["status"], 0);
+            for verdict in ["pass", "fail", "not-exercised"] {
+                doc["results"][1]["verdict"] = json!(verdict);
+                let mut invalid = baseline.clone();
+                invalid["results"][1]["verdict"] = json!(verdict);
+                assert!(Baseline::create(&doc.to_string()).is_err(), "{id} {verdict}");
+                assert!(check(&invalid, &plain_report()).is_err(), "{id} {verdict}");
+                assert!(check(&baseline, &doc).is_err(), "{id} {verdict}");
+            }
+            doc["results"][1]["verdict"] = json!("error");
+            assert!(Baseline::create(&doc.to_string()).is_err());
+            assert_eq!(check(&baseline, &doc).unwrap()["counts"]["error"], 1);
+        }
+    }
+
+    #[test]
+    fn a_server_request_cannot_produce_a_result_from_the_server() {
+        let mut doc = plain_report();
+        doc["results"][0] = json!({"id":"K2","basis":"MUST","verdict":"fail",
+            "causes":["request:workspace/configuration","result:textDocument/hover"]});
+        let baseline = project(&doc);
+        assert_eq!(check(&baseline, &doc).unwrap()["status"], 0);
+        doc["results"][0]["causes"] = json!(["result:workspace/configuration"]);
+        let mut invalid = baseline.clone();
+        invalid["results"] = doc["results"].clone();
+        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert!(check(&invalid, &doc).is_err());
+        assert!(check(&baseline, &doc).is_err());
+        // The full-report reader still accepts the older vocabulary.
+        let full = Report::parse(&doc.to_string()).unwrap();
+        assert_eq!(compare(&full, &full, true).unwrap().status, 0);
+    }
+
+    #[test]
+    fn baselines_need_a_complete_run_and_failure_codes() {
+        for (id, verdict) in [("F1", "error"), ("F1", "skip"), ("J2", "fail"), ("J5", "fail"), ("K2", "fail")] {
+            let row = json!({"id":id, "basis":"MUST","verdict":verdict});
+            let mut doc = plain_report();
+            let mut compact = project(&doc);
+            doc["results"][0] = row.clone();
+            compact["results"][0] = row;
+            assert!(Baseline::create(&doc.to_string()).is_err(), "{id} {verdict}");
+            assert!(check(&compact, &report()).is_err(), "{id} {verdict}");
+        }
+        let mut doc = report();
+        let baseline = project(&doc);
+        doc["mutation"]["cases_run"] = json!(0);
+        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert_eq!(check(&baseline, &doc).unwrap()["status"], 2);
+        let mut missing = baseline.clone();
+        missing.as_object_mut().unwrap().remove("mutation");
+        assert!(check(&missing, &report()).is_err());
+        assert!(Baseline::create(&baseline.to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_even_in_ignored_objects() {
+        let text = report().to_string();
+        for duplicate in [r#""id":"J2","\u0069d":"J2""#, r#""id":"J2","extra":[{"x":1,"x":2}]"#] {
+            let invalid = text.replace(r#""id":"J2""#, duplicate);
+            assert!(Baseline::create(&invalid).is_err());
+        }
+        let baseline = project(&report()).to_string();
+        let duplicate = baseline.replace(r#""steps":2"#, r#""steps":2,"steps":2"#);
+        assert!(reference(&duplicate).is_err());
+    }
+
+    #[test]
+    fn portable_comparisons_keep_cause_coverage_and_settings_warnings() {
+        let mut doc = report();
+        let baseline = project(&doc);
+        doc["host"] = json!({"os":"macos","arch":"aarch64"});
+        doc["inputs"]["mutation"]["steps"] = json!(1);
+        doc["results"][0]["causes"] = json!(["unsent-id"]);
+        let known = check(&baseline, &doc).unwrap();
+        assert_eq!(known["warnings"], json!(["host", "inputs.mutation.steps"]));
+        assert_eq!(known["status"], 0);
+        doc["host"] = json!({"os":"windows","arch":"x86_64"});
+        doc["results"][0]["causes"] = json!(["unsent-id", "early-reply"]);
+        let added = check(&baseline, &doc).unwrap();
+        assert_eq!(added["status"], 1);
+        assert_eq!(added["results"][0]["new_causes"], json!(["early-reply"]));
+        doc["results"][0].as_object_mut().unwrap().remove("causes");
+        let lost = check(&baseline, &doc).unwrap();
+        assert_eq!(lost["status"], 2);
+        assert_eq!(lost["results"][0]["change"], "lost");
+        doc["mutation"]["seed"] = json!(7);
+        assert!(check(&baseline, &doc).is_err());
+    }
+}

@@ -1,86 +1,78 @@
-# A smaller baseline for review
+# Portable baselines
 
-**Proposal.** The released [CI example](../examples/ci/README.md) uses a reviewed server report.
-The command and format below are proposed for a future release.
+A full [JSON report](design.md#report) can contain a server command, a profile path and diagnostics
+from a private workspace. Use `lspcheck baseline` to save just the evidence needed to compare runs.
+Keep the full report privately so you can investigate changes.
 
-A maintainer deciding whether to accept a failing check needs to see the check, the outcome and
-the conditions of the run. A full [JSON report](design.md#report) also contains the command, profile
-path and diagnostics. Those can include private data. Keeping just the failures would lose the
-evidence that a check used to pass.
+Portable baselines require a [build from the current source](../CONTRIBUTING.md#run-your-first-check).
+The [CI example](../examples/ci/README.md) pins v0.9.0, which accepts full reports only.
 
-## Proposed workflow
+## Create and review a baseline
+
+Run the reference server with `--json reference.json`. Review the failures and check that the run
+covered the checks you want to enforce. Use the same lspcheck binary, profile and flags for the
+candidate. These commands assume the development build is on your `PATH`.
 
 ```sh
 lspcheck baseline reference.json --output baseline.json
+lspcheck --json current.json -- ./candidate-server --stdio
 lspcheck compare --strict baseline.json current.json
 ```
 
-The first command reads a completed reference report offline and writes a new file. It prints the
-number of checks and the IDs of accepted failures so the reviewer can spot a narrow selection or
-an unexpected failure. It exits 0 on success and 2 on invalid input or a write error. Publish the
-file atomically and refuse an existing path, including a link to the input.
+The first command works offline. It publishes the file atomically at a new path and prints the check count
+and IDs of accepted failures. For example, the [worked example](regression-comparison.md#worked-example)
+produces `3 checks, accepted failures: L3`. A successful export exits 0, even with accepted failures.
+Invalid input or a write error exits 2. Choose a fresh path in an existing directory. The command
+refuses to overwrite an existing file, a hard link or a symbolic link.
 
-The second command accepts the compact format only on the left. Keep the current report in full
-for private investigation. Comparing two ordinary reports continues to work. A pull request
-must use the target branch's reviewed baseline and must never refresh it automatically.
+Before sharing the file, review the check selection, failures, platform, limits and any mutation seed.
+These stay visible. Keep the baseline on the target branch or in a protected artifact. Review updates
+separately from the changes they accept. Automatically refreshing the baseline after a failure would
+accept the regression.
 
 ## What goes into the file
-
-Build a new document from a fixed list of fields. Removing selected keys from an existing report
-could silently expose a new field when the report format grows. A separate schema also lets the
-reader reject unexpected fields at every level.
 
 | Field | Value |
 | --- | --- |
 | `schema` | `lspcheck-baseline-v1` |
-| `lspcheck` | The producing tool's version, checked against the report |
-| `host` | Recognised OS and architecture names |
+| `lspcheck` | The version of the binary that produced the reference report |
+| `host` | `os` (`linux`, `macos`, `windows`) and `arch` (`x86_64`, `aarch64`) |
 | `inputs` | Validated [format 1 settings](regression-comparison.md#run-settings), including active mutation settings |
-| `mutation` | The plan's format, seed and requested case count, or `null` |
-| `results` | One row per reported check, including skips and checks without evidence, in catalogue order |
+| `mutation` | The plan's `format`, `seed` and requested `cases`, or `null` |
+| `results` | One row per reported check in catalogue order, including `skip` and `not-exercised` |
 
-Each row keeps the catalogue ID, basis and verdict. A failure with structured causes also keeps
-its sorted, distinct public codes. For example, a reviewed duplicate reply would look like this.
+Each row keeps the catalogue ID, basis and verdict. A failing J2, J5 or K2 also keeps a sorted list of
+distinct [cause codes](regression-comparison.md#failure-causes). A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
 ```
 
-Exclude server arguments, profile paths, arbitrary settings, diagnostics, samples, file contents,
-timestamps and transcripts. Do not hash private values. A digest can confirm a guess about a short
-value. The baseline still reveals the checks, failures, platform, limits and any mutation seed.
-Review it before sharing.
+The exporter builds a new document from these fields. It omits server arguments, paths, arbitrary
+client settings, diagnostics, samples, file contents, timestamps and transcripts. It leaves out
+hashes of private values because a digest can confirm a guess about a short value.
 
-## When to refuse a baseline
+## When a baseline is refused
 
-- Require the producing binary's version, known host values, recognised settings and a valid mutation
-  plan. Check every string in the settings against the same vocabulary the runner uses.
-- Reject duplicate keys, repeated or unknown check IDs, incorrect bases and invalid cause codes.
-  Require codes for failing checks that produce them. Use the catalogue for the version being run.
-- Refuse any `ERROR`, a report with no `PASS` or `FAIL`, and a stopped or partial mutation run.
-  A final case can start without finishing. Check the stop marker as well as the case count.
-- Reject a compact baseline on the right, unknown baseline fields, a version or plan mismatch,
-  or a current report missing the settings needed for comparison. Return 2 without printing
-  untrusted values.
+- Resolve every `ERROR` and get at least one `PASS` or `FAIL`. For a mutation run, finish every
+  requested case. A stop during the last case still counts as an interruption. M1 to M3 require
+  a recorded plan unless they were skipped or the scenario failed to start.
+- Use the same lspcheck version to run, export and compare. Rerun the reference after an upgrade
+  or if a failing J2, J5 or K2 lacks cause codes. Development builds can share a version string.
+- Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
+  with their correct bases, and valid cause codes where present. For example, K2 can record a
+  `request:workspace/configuration` violation. Only the server sends that request, so a
+  `result:workspace/configuration` violation would be invalid.
+- Duplicate keys are invalid. Extra fields in a full report are omitted on export. Extra fields
+  anywhere in a portable baseline make it invalid.
 
-## How to compare
+## Compare with a new run
 
-Reuse the ordinary [comparison rules](regression-comparison.md#verdict-rules), including lost
-coverage when a previously judged check disappears. For a repeated failure with recorded causes,
-a newly observed code counts as a new failure. A subset remains known. Only a pass establishes a
-fix. Losing the record of causes makes the comparison incomplete.
+Pass the portable file first and the full current report second. The usual
+[verdict and exit rules](regression-comparison.md#verdict-rules) apply. A new cause of a known
+failure counts as a new failure. A subset stays known. Only a pass establishes a fix. Missing
+causes for a repeated failure or a narrower check selection mean lost coverage.
 
-Keep host and settings warnings. Omit the command and profile comparisons because the compact file
-cannot establish either. The reviewer still needs to check the [workspace and profile](comparison-inputs.md).
-A matching baseline cannot establish that the same server or fixture ran.
-
-## Evidence and acceptance tests
-
-A local prototype projected two runs each of Ruff 0.17.4 and texlab 5.26.0 on Linux x86-64 using
-their [stock profiles](../examples/profiles/). Each pair produced identical baseline bytes.
-The repeated texlab K2 failure for `textDocument/foldingRange` stayed known. Changing command,
-profile and detail strings left the projected files unchanged.
-
-Before shipping, repeat those checks with the CLI. Test an additional violation alongside an
-accepted one, a narrower `--only` selection, interrupted mutation, unknown fields and pre-existing
-output paths. Verify that private markers never reach the file, summaries or error messages.
+A changed host or run setting produces a warning. The mutation format, seed and case count must match.
+The portable file cannot identify which server, profile or fixtures ran, so there are no command or
+profile warnings. Check the [workspace and profile](comparison-inputs.md) separately.

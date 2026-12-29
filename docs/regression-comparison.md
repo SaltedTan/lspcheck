@@ -1,8 +1,9 @@
 # Comparing two server runs in CI
 
 Use `lspcheck compare [OPTIONS] BASELINE.json CURRENT.json` to catch new failures while allowing known
-ones. The command reads two [JSON reports](design.md#report) locally. It leaves both files untouched and
-never starts a server, opens a workspace or replays a transcript.
+ones. The command reads a reviewed [JSON report](design.md#report) or [portable baseline](portable-baselines.md)
+and a full current report. It leaves both files untouched and never starts a server, opens a workspace or
+replays a transcript.
 
 The baseline is a run you reviewed. The current report comes from the candidate build. Compare them by
 check ID because a total count can hide a new failure when another check starts passing.
@@ -33,13 +34,33 @@ If the reviewed baseline already had the J2 failure and nothing else changed, th
 it as a known failure and exit 0, even with `--strict`. For checks that record [failure causes](#failure-causes),
 the comparison also looks for violations the baseline didn't record.
 
+To share the reference without the command, profile path or diagnostics, export it first.
+
+```console
+$ target/debug/lspcheck baseline before.json --output baseline.json
+3 checks, accepted failures: L3
+$ target/debug/lspcheck compare baseline.json after.json
+REGRESSION   J2   MUST    PASS -> FAIL
+FIXED        L3   POLICY  FAIL -> PASS
+1 regression, 1 fixed, 1 unchanged
+```
+
+The comparison still exits 1. The command warning disappears because the portable file omits the command.
+
 ## Which reports can be compared?
 
 Use the same lspcheck binary, profile, workspace, flags and timeouts for both runs. When upgrading lspcheck,
 rerun the reference server with the new binary first. Development builds can share a version string.
 
-- Both inputs must be regular files containing one JSON object each. The schema must be `lspcheck-report-v1`.
-  Both reports must have the same nonempty `lspcheck` version string and a nonempty `results` array.
+Both inputs must be regular files containing one JSON object each. Only the first input may be a
+[portable baseline](portable-baselines.md) (`lspcheck-baseline-v1`). In that case, both inputs need the
+running binary's version, catalogue IDs and bases, a recognised host and format 1 settings. The comparison
+still warns about host and setting changes. It cannot compare server commands or profile paths.
+
+For two full reports, the following rules also allow comparisons from older lspcheck versions.
+
+- Both reports must use `lspcheck-report-v1`, the same nonempty `lspcheck` version string and a nonempty
+  `results` array.
 - Each result needs a unique `id` matching `^[A-Z]+[1-9][0-9]*$`, a `basis` of `MUST`, `SHOULD` or `POLICY`,
   and a `verdict` of `pass`, `fail`, `skip`, `not-exercised` or `error`. Shared IDs must have the same basis.
   The command accepts IDs outside its own catalogue. It rejects duplicate fields used for comparison and
@@ -73,10 +94,9 @@ order, `requests_per_step`, `run_timeout_ms`, recovery `probes`, `settle_timeout
 recorded last because the runner observes those notifications independently. The server's advertised
 capabilities determine which requests can actually run.
 
-If neither report has settings, the comparison works as before. An absent or null `inputs` on one side
-only, or an unsupported format on either side, produces one warning that settings couldn't be compared.
-A malformed format or invalid format 1 record exits 2. The existing version and mutation plan requirements
-still apply.
+Two full reports can omit settings. An absent or null `inputs` on one side only, or an unsupported
+format on either side, produces one warning that settings couldn't be compared. A malformed format or
+invalid format 1 record exits 2. The existing version and mutation plan requirements still apply.
 
 The record omits process names, paths, file contents, free-form client settings and mutation fragments.
 If L9 changes and both runs used an allowlist, check `[allow].descendants` in both profiles. The
@@ -86,9 +106,11 @@ when both lists have the same length.
 ### Mutation runs
 
 Mutation can affect [checks outside M1–M3](source-mutations.md#verdict-rules), so `compare` checks the
-mutation plan even with a filter such as `--only F1`. Both reports may omit `mutation` or set it to null.
-Otherwise both need the same `format`, `seed` and requested `cases`. Counts must be integers with
-`cases > 0` and `0 <= cases_run <= cases`. The `stopped` field must contain a string or null.
+mutation plan even with a filter such as `--only F1`. Without a mutation run, a full report may omit
+`mutation` or set it to null. A portable baseline always includes the field and uses null in this case.
+Otherwise both inputs need the same `format`, `seed` and requested `cases`. A full report must record
+integer counts with `cases > 0` and `0 <= cases_run <= cases` and a string or null for `stopped`.
+A portable baseline records only the plan because export requires a completed run.
 
 The comparison is incomplete if either run started fewer cases than requested or had a non-null `stopped`
 value. The stop message stays private. The runner increments `cases_run` at the start of a case.
@@ -223,8 +245,9 @@ The [worked example](#worked-example) produces this document.
 ## Using it in CI
 
 The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
-the reviewed baseline from its base commit. The [portable baseline proposal](portable-baselines.md)
-describes how a future release could reduce the information reviewers need to share.
+the reviewed baseline from its base commit. It pins v0.9.0 and uses a full report. To use a
+[portable baseline](portable-baselines.md), build lspcheck from the current source for both runs and
+the comparison.
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't
