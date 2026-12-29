@@ -845,6 +845,7 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [mutation reference](source-mutations.md#profile-schema) for validation.
 
 ## Report
+- [Comparing two reports in CI](regression-comparison.md) is a proposal for a separate, offline command.
 - Terminal summary in catalogue order, with counts and a line per check.
 - `--json`: a versioned report; `json_report` and `SCHEMA` in [src/report.rs](../src/report.rs) define its fields and
   schema identifier.
