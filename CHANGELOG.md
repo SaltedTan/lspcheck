@@ -2,15 +2,31 @@
 
 ## Unreleased
 
+## 0.10.0 (2026-12-29)
+
+Save a reviewed baseline without sharing the server command, profile path or diagnostics.
+Comparisons now catch new violations of J2, J5 and K2 even when the check already failed.
+
+**Upgrading from 0.9.0** — Run the reference server again with 0.10.0 before switching CI. Use the
+same lspcheck binary for both runs, export and comparison. You can still compare two full reports
+from the same older version. Reports without cause codes compare by verdict.
+
 ### Added
 
-- [`lspcheck baseline`](docs/portable-baselines.md) saves a reviewed report's verdicts, failure causes
-  and run settings without commands, paths or diagnostics. Pass the new file to `compare` as the baseline
-  and keep the current report in full.
-- `lspcheck compare` catches new [failure causes](docs/regression-comparison.md#failure-causes)
-  in checks that already failed. J2 distinguishes duplicate, early and unrequested replies,
-  J5 records which JSON-RPC rules were broken, and K2 identifies the LSP method and message role.
-  Two older reports without causes still compare by verdict.
+- [`lspcheck baseline reference.json --output baseline.json`](https://github.com/SaltedTan/lspcheck/blob/v0.10.0/docs/portable-baselines.md)
+  creates a portable baseline and lists accepted failures. Review the checks, platform, settings and
+  mutation seed before sharing. Pass the exported file first and the full current report second to
+  `lspcheck compare`.
+- [Failure causes](https://github.com/SaltedTan/lspcheck/blob/v0.10.0/docs/regression-comparison.md#failure-causes)
+  distinguish duplicate, early and unrequested replies for J2, JSON-RPC envelope rules for J5, and
+  LSP methods and message roles for K2. A new cause of a known failure exits 1. Losing the recorded
+  causes of a repeated failure makes the comparison incomplete.
+
+### Documentation
+
+- The [GitHub Actions example](https://github.com/SaltedTan/lspcheck/blob/v0.10.0/examples/ci/README.md)
+  reads the reviewed baseline from the pull request's base commit. The guide explains how to switch
+  to a portable baseline without interrupting existing comparisons.
 
 ## 0.9.0 (2026-12-29)
 

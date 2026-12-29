@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Land the reviewed file on the base branch before changing these together.
+env:
+  LSPCHECK_VERSION: "0.9.0"
+  LSPCHECK_SHA256: 876b1c2cf5198877d6bd120d09c59424dbd3481652b6c7f58f37fb345fc38023
+  LSPCHECK_BASELINE: baseline.json
+
 jobs:
   compare:
     runs-on: ubuntu-24.04
@@ -24,20 +30,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: reference
-          sparse-checkout: baseline.json
+          sparse-checkout: ${{ env.LSPCHECK_BASELINE }}
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Download and verify lspcheck
         run: |
           set -eu
-          version=0.9.0
-          archive="lspcheck-$version-x86_64-unknown-linux-musl.tar.gz"
-          sha256=876b1c2cf5198877d6bd120d09c59424dbd3481652b6c7f58f37fb345fc38023
+          archive="lspcheck-$LSPCHECK_VERSION-x86_64-unknown-linux-musl.tar.gz"
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/SaltedTan/lspcheck/releases/download/v$version/$archive"
-          echo "$sha256  $archive" | sha256sum --check --strict
+            "https://github.com/SaltedTan/lspcheck/releases/download/v$LSPCHECK_VERSION/$archive"
+          echo "$LSPCHECK_SHA256  $archive" | sha256sum --check --strict
           tar -xzf "$archive"
           echo "$RUNNER_TEMP/${archive%.tar.gz}" >> "$GITHUB_PATH"
 
@@ -49,9 +53,9 @@ jobs:
         working-directory: candidate
         run: |
           set -eu
-          baseline="$GITHUB_WORKSPACE/reference/baseline.json"
+          baseline="$GITHUB_WORKSPACE/reference/$LSPCHECK_BASELINE"
           if [ ! -f "$baseline" ]; then
-            echo "The base commit has no reviewed baseline.json." >&2
+            echo "The base commit has no reviewed $LSPCHECK_BASELINE." >&2
             exit 2
           fi
 
