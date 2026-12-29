@@ -2,40 +2,46 @@
 
 ## Unreleased
 
+## 0.8.0 (2026-12-29)
+
+lspcheck now checks for leftover server processes on Windows. Profiles can remove individual client
+capabilities, and the framing checks handle deeply nested JSON and frames interrupted by cleanup.
+
+**Upgrading from 0.7.1** — On Windows, L9 previously reported `N/E`. A leftover process can now fail a
+`--strict` run. The updated [LemMinX profile](https://github.com/SaltedTan/lspcheck/blob/v0.8.0/examples/profiles/lemminx.toml)
+uses `remove_capabilities` and requires lspcheck 0.8.0 or later.
+
 ### Added
 
-- The [contributor guide](CONTRIBUTING.md) includes a worked example with the stand-in server, guidance on
-  sharing evidence safely and a [pull request template](https://github.com/SaltedTan/lspcheck/blob/main/.github/pull_request_template.md).
-- The [quick start](README.md#quick-start) shows how to run two startup checks and interpret the result.
-  Pull requests now check that the stock-server tests and release dry run pass when they apply.
-- The [virgil-lsp profile](examples/profiles/virgil-lsp.toml) opens a one-file Virgil project and advertises
-  versioned edits for rename. The stock-server matrix checks the 1.1.0 Linux release with and without `--mutate`.
-- Profiles can now remove client capabilities with `[client].remove_capabilities`: for example, to omit a capability
-  that makes a server stall or reject `initialize` (such as `textDocument.moniker` on lemminx 0.11), or to test a
-  server without an optional client feature. Each entry is a dot-separated path removed from lspcheck's own
-  capabilities in every `initialize` before `[client.capabilities]` is merged, so a path named in both sends the
-  profile's value. Removing the last key of an object leaves that object empty; removing `workspace.workspaceFolders`
-  (or `workspace`) omits the `workspaceFolders` param. Empty paths, empty parts, and paths lspcheck sends in no
-  scenario are usage errors, and the resulting capabilities are still validated against LSP 3.17 `ClientCapabilities`
-  even when `[client.capabilities]` is omitted.
-- L9 now checks for leftover processes on Windows. It reports and stops descendants still running a second after
-  the server exits. To allow a helper, add its file name including the extension to `[allow].descendants`.
-  L9 reports `error` if lspcheck can't join or inspect the job object.
+- L9 checks the Windows job object for processes still running one second after the server exits. It reports
+  and stops survivors. To allow a helper without failing L9, add its file name including the extension to
+  `[allow].descendants`. lspcheck still stops it. L9 reports `error` if lspcheck can't join or inspect the job.
+- Use `remove_capabilities = ["textDocument.moniker"]` in `[client]` to omit a capability that prevents
+  LemMinX 0.11 from answering `initialize`. lspcheck removes the listed paths before merging
+  `[client.capabilities]`, so an explicit override can add one back. See the
+  [profile reference](https://github.com/SaltedTan/lspcheck/blob/v0.8.0/README.md#profiles) for validation rules.
+- The [virgil-lsp profile](https://github.com/SaltedTan/lspcheck/blob/v0.8.0/examples/profiles/virgil-lsp.toml)
+  opens a one-file Virgil project and advertises versioned edits for rename. The stock-server matrix checks
+  the 1.1.0 Linux release with and without `--mutate`.
 
 ### Fixed
 
 - F1 no longer fails a server for valid JSON nested 128 levels deep or more. F2 now counts non-ASCII text in
   those frames too. Checks that need the message contents still report `error` when lspcheck can't decode them.
-- F1 no longer fails a server for a frame cut short because lspcheck closed its input at the end of a session. When
-  lspcheck was slow to signal the server after closing its input, a server that exited at once was blamed for the
-  unfinished frame; that is now inconclusive (`error`), as it already was when the signal came first.
-- On Linux and macOS, stopping lspcheck partway (Ctrl-C, a cancelled CI job, even `SIGKILL`) now removes the
-  scenario's temporary workspace once the server's process group has been killed. A workspace recreated by `replay`
-  still stays, as does a scenario's temporary workspace on Windows.
-- On Windows, stopping lspcheck partway (Ctrl-C, a cancelled CI job, or forced termination) now stops the server and
-  its descendants, via a job object whose processes end with lspcheck. Before, a server that ignores the end of its
-  input was left running. A scenario's temporary workspace (or one recreated by `replay`) still stays on Windows.
+- F1 reports `error` when lspcheck may have cut a frame short by closing stdin to stop a running server.
+  Previously it could blame the server if the server exited before lspcheck sent a signal.
+- On Linux and macOS, interrupting lspcheck while the server is running now also removes the scenario's
+  temporary workspace. A workspace recreated by `replay` stays in place.
+- On Windows, interrupting lspcheck now stops the server and its descendants in the job object, even on
+  forced termination. The temporary workspace remains on disk.
 - If the final cleanup scan fails, L9 keeps the names of processes still running at the last successful scan.
+
+### Documentation and CI
+
+- The [quick start](https://github.com/SaltedTan/lspcheck/blob/v0.8.0/README.md#quick-start) shows how to
+  interpret two startup checks. The [contributor guide](https://github.com/SaltedTan/lspcheck/blob/v0.8.0/CONTRIBUTING.md)
+  walks through a passing and a failing check with the stand-in server and explains how to share evidence safely.
+- Pull requests now use a common template and require the stock-server tests and release dry run when they apply.
 
 ## 0.7.1 (2026-12-24)
 

@@ -17,14 +17,14 @@ unregistered dynamically, or one it could register dynamically when lspcheck mis
 v0.7.1: L5 is judged in a scenario of its own, `after-shutdown`; L4's and L5's scenarios go on answering the server for
 300 ms before `shutdown`; the workspace path is canonical on Windows too; and the sentinel stops the server's process
 group when lspcheck is stopped partway.
-Unreleased: [L9](#lifecycle) now checks the server's descendants on Windows.
-A profile's [`[client].remove_capabilities`](#profiles-optional-toml) removes client capability paths
-before `[client.capabilities]` is merged; and F1 is `ERROR`, not `FAIL`, on a frame cut short once lspcheck has closed
-a running server's stdin to stop it, not only once it has signalled it.
-[F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
+v0.8.0 adds [L9](#lifecycle) on Windows and stops the server's job if lspcheck is interrupted. On Linux and
+macOS the sentinel also cleans up the temporary workspace. Profiles can
+[remove client capabilities](#profiles-optional-toml) before merging their overrides.
+[F1 and F2](#framing-and-output) check JSON bodies beyond the decoder's nesting limit. F1 reports `ERROR`
+when closing stdin to stop the server may have cut a frame short.
 The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
 The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
-Pull requests now have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
+Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
