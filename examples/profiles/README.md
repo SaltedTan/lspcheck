@@ -37,6 +37,54 @@ lspcheck --profile examples/profiles/gopls.toml --only K1
 lspcheck --profile examples/profiles/gopls.toml -- ~/go/bin/gopls serve   # another binary
 ```
 
+## Adding your first profile
+
+The [JSON profile](vscode-json-language-server.toml) is a small one to copy. It has the three
+parts every catalogue profile needs: how to start the server, a tiny project for it to open, and
+the document K1 asks about. The [profile reference](../../README.md#profiles) describes every
+field; this is the order to fill them in.
+
+1. **Choose the stdio command.** `[server].command` is the command that makes the server speak
+   LSP over stdin and stdout, as an array with one argument per string. Check the server's own
+   documentation for its stdio mode: some servers need a flag or subcommand, as in
+   `command = ["vscode-json-language-server", "--stdio"]`, and some speak stdio with no argument
+   at all. A bare program name is looked up on `PATH`, so install the server first and make sure
+   the name in the profile is the name of the installed executable.
+2. **Write one self-contained workspace file.** `[workspace.files]` writes its entries into a
+   fresh temporary workspace before the server starts, so the example needs no fixture directory
+   and no network. Keep it to the smallest valid file the server understands on its own. The JSON
+   profile writes a single `data.json` holding one object with two keys.
+3. **Point `[document]` at that file.** `path` must name a file the workspace provides, spelled
+   exactly as in `[workspace.files]`, and `language_id` is the LSP language ID the server expects
+   in `didOpen` for it (`"json"` here). It usually matches the file type, but it is the server's
+   ID, not the file extension, so check what the server advertises for the language.
+4. **Pick positions on identifiers.** `positions` holds up to five `"LINE:COLUMN"` strings, both
+   counted from 1, with the column counted in characters. Aim at a name the server knows, not at
+   punctuation or whitespace. In `data.json`, line 2 is `  "name": "hello",`: two spaces and the
+   opening quote take columns 1 to 3, so `name` starts at `"2:4"`. The same counting gives
+   `"3:4"` for `greeting` and `"3:18"` for the nested `text` key on line 3.
+5. **Check it with K1.** With the server installed, run only the capability check:
+
+   ```sh
+   lspcheck --profile examples/profiles/vscode-json-language-server.toml --only K1
+   ```
+
+   K1 opens the `[document]` file and probes a subset of the methods the server advertises, at
+   your positions, without judging what the results contain. Read the `K1` line in the report: the
+   verdict says whether every probed method was handled, and the detail after it names anything
+   that was not, such as a request answered with MethodNotFound, one left unanswered, or error
+   codes from a server still loading its workspace. A MethodNotFound result can indicate a server
+   bug, so do not assume it points to the profile; check the document, language ID and positions,
+   and the server's own behaviour, before deciding which side is at fault. For the JSON profile the detail reads
+   like `10 request(s) for 8 advertised method(s) were answered, none with MethodNotFound`; the
+   counts vary with the server version, so it is the verdict and the absence of MethodNotFound
+   that tell you the profile exercises the server.
+
+Adding a profile to this catalogue means adding the `.toml` file and a row to the table above.
+It does not require adding the server to CI: the
+[stock-server matrix](../../ci/stock-servers/README.md) runs only some of these profiles, against
+pinned server releases, and joining it is a separate change.
+
 The 12 profiles the stock-server matrix runs also have a `[mutation]` section for the experimental
 [seeded source mutation](../../docs/source-mutations.md) scenario, which is used only with `--mutate` and changes
 nothing otherwise. Each spells out a lexicon for its language (comments, strings and their escapes, keywords and a few
