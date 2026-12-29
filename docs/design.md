@@ -31,7 +31,7 @@ v0.10.0 adds [portable baselines](portable-baselines.md) and records
 [failure causes](regression-comparison.md#failure-causes) for J2, J5 and K2 so a comparison can flag
 a new violation of a check that already failed. The [GitHub Actions example](../examples/ci/README.md)
 reads a portable baseline from the pull request's base commit.
-The development build records K1 failures by method and compares
+v0.11.0 records K1 failures by method and compares
 [which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
