@@ -25,6 +25,7 @@ lifecycle, and whether it leaves processes behind. Read the [README](README.md) 
 | `src/bin/standin.rs` | `lspcheck-standin`, a correct test server with faults switched on one at a time. |
 | `examples/profiles/` | Example profiles for stock servers, each with a tiny project and a `[document]`. |
 | `ci/stock-servers/` | Expected verdicts of pinned stock servers, compared by `.github/workflows/stock-servers.yml`. |
+| `ci/integration/` | Scripts and tests for the required `integration` check in `.github/workflows/integration.yml`. |
 | `tests/` | The CLI against the stand-in (`standin.rs`) and session-level guarantees (`session.rs`). |
 
 ## Build, test and lint
@@ -88,13 +89,16 @@ Server authors will act on what lspcheck reports, so a wrong verdict is the wors
   Supply the complete body explicitly when using a CLI, API or automation that bypasses GitHub's default text.
 - Read back the published description and correct any missing sections. Keep the verification results current
   when pushing follow-up changes. Keep private instructions, credentials and raw transcripts out of the PR.
+- For changes to the integration check or its path filters, run `python3 -I ci/integration/test_integration.py`
+  and `actionlint`. The check must pass when neither workflow applies and fail if a required run is missing.
 
 ## Releases
 
-`.github/workflows/release.yml` builds `lspcheck` for Linux (x86_64 and aarch64, static musl), macOS (x86_64 and
-arm64) and Windows (x86_64), each on a runner of its own platform, runs each binary against the stand-in, and on a
-tag push publishes the archives with a `SHA256SUMS` file and build provenance. A pull request that changes the workflow,
-and a manual run (including one targeting a tag), use *Unreleased* notes and do everything but attest and publish.
+`.github/workflows/release-build.yml` builds `lspcheck` for Linux (x86_64 and aarch64, static musl), macOS (x86_64 and
+arm64) and Windows (x86_64). It tests each binary against the stand-in on its own platform and assembles the
+archives and `SHA256SUMS`. On a tag push, `.github/workflows/release.yml` calls that build, attests provenance
+and publishes the release. A pull request that changes either workflow and a manual run (including one targeting
+a tag) use *Unreleased* notes and stop after assembly. Published `v*` tags cannot be moved or deleted.
 To release version X.Y.Z:
 
 1. In a pull request, set `version` in `Cargo.toml` (and `Cargo.lock`), and rename the changelog's *Unreleased*

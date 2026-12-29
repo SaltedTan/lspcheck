@@ -24,6 +24,7 @@ a running server's stdin to stop it, not only once it has signalled it.
 [F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
 The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
 The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
+Pull requests now have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -924,6 +925,9 @@ No network access at runtime.
   The [virgil-lsp profile](../examples/profiles/virgil-lsp.toml) exercises the packaged server and its analysis
   worker on a configured project.
 - CI runs the tests on Linux, macOS and Windows, including the [L9 descendant checks](#lifecycle).
+- The `integration` check compares the proposed merge with its base. It requires the stock-server matrix for
+  changes to the source, profiles, dependencies, toolchain or matrix, and a dry run for changes to either release
+  workflow. Each applicable run must succeed. If Git can't determine the changed paths, the check fails.
 
 ## Milestones
 - **M0** repository, CI (fmt, clippy, test on Linux/macOS/Windows), transport + process + session, stand-in skeleton.

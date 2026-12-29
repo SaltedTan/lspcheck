@@ -6,6 +6,8 @@
 
 - The [contributor guide](CONTRIBUTING.md) includes a worked example with the stand-in server, guidance on
   sharing evidence safely and a [pull request template](https://github.com/SaltedTan/lspcheck/blob/main/.github/pull_request_template.md).
+- The [quick start](README.md#quick-start) shows how to run two startup checks and interpret the result.
+  Pull requests now check that the stock-server tests and release dry run pass when they apply.
 - The [virgil-lsp profile](examples/profiles/virgil-lsp.toml) opens a one-file Virgil project and advertises
   versioned edits for rename. The stock-server matrix checks the 1.1.0 Linux release with and without `--mutate`.
 - Profiles can now remove client capabilities with `[client].remove_capabilities`: for example, to omit a capability
