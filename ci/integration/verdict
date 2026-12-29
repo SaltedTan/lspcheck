@@ -1,0 +1,27 @@
+#!/bin/sh
+# Copyright 2026 The lspcheck Authors.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Usage: ci/integration/verdict CHANGES_RESULT [WORKFLOW NEEDED RESULT]...
+#
+# Succeeds only if the changes job succeeded and each workflow either was needed
+# (true) and succeeded, or wasn't (false) and was skipped.
+set -eu
+failed=0
+if [ "$1" != success ]; then
+  echo "::error::Could not determine which files changed (job result: $1)."
+  failed=1
+fi
+shift
+while [ $# -gt 0 ]; do
+  case "$2 $3" in
+    "true success") echo "$1: passed" ;;
+    "false skipped") echo "$1: skipped for these changes" ;;
+    *)
+      echo "::error::$1 reported '$3' (required for these changes: $2)."
+      failed=1
+      ;;
+  esac
+  shift 3
+done
+exit "$failed"
