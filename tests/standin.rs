@@ -7,6 +7,9 @@
 
 #![cfg(feature = "standin")]
 
+#[cfg(target_os = "linux")]
+mod ci_example;
+
 use lspcheck::message::{Kind, Message};
 use lspcheck::transport::{Chunk, FrameReader};
 use serde_json::Value;
