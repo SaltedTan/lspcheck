@@ -4,8 +4,9 @@ A full [JSON report](design.md#report) can contain a server command, a profile p
 from a private workspace. Use `lspcheck baseline` to save just the evidence needed to compare runs.
 Keep the full report privately so you can investigate changes.
 
-Portable baselines require lspcheck 0.10.0 or later. If CI still uses 0.9.0,
-[upgrade the baseline and workflow together](../examples/ci/README.md#upgrade-to-portable-baselines).
+Portable baselines require lspcheck 0.10.0 or later. A baseline is tied to the version that created it.
+When [upgrading CI to 0.11.0](../examples/ci/README.md#upgrade-to-v0110), rerun the reference server
+and export a fresh baseline before switching the workflow.
 
 ## Create and review a baseline
 
@@ -48,7 +49,7 @@ distinct [cause codes](regression-comparison.md#failure-causes). A reviewed dupl
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
 ```
 
-In the development build, K1 rows also retain the [methods K1 judged](regression-comparison.md#k1-method-coverage)
+Since 0.11.0, K1 rows also retain the [methods K1 judged](regression-comparison.md#k1-method-coverage)
 and any failing methods. Review these names before sharing a baseline. They can reveal which features
 the server offers. The lists contain only names from K1's request table. A `mutation_failure` flag
 marks a failure seen during mutation.
@@ -66,9 +67,9 @@ hashes of private values because a digest can confirm a guess about a short valu
 - Resolve every `ERROR` and get at least one `PASS` or `FAIL`. For a mutation run, finish every
   requested case. A stop during the last case still counts as an interruption. M1 to M3 require
   a recorded plan unless they were skipped or the scenario failed to start.
-- Use the same lspcheck version to run, export and compare. Rerun the reference after an upgrade
-  or if a failing J2, J5, K1 or K2 lacks cause codes at export. Development builds can share a
-  version string. An existing same-version baseline from before K1 recorded methods remains readable.
+- Use the same lspcheck version to run, export and compare. Version 0.11.0 rejects both a 0.10.0
+  report at export and a 0.10.0 portable baseline at comparison. Rerun the reference after an
+  upgrade or if a failing J2, J5, K1 or K2 lacks cause codes at export.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a
   `request:workspace/configuration` violation. Only the server sends that request, so a

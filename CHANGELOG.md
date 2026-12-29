@@ -2,17 +2,35 @@
 
 ## Unreleased
 
+## 0.11.0 (2026-12-29)
+
+A known K1 failure can no longer hide a new one on another advertised method. If hover already
+failed K1 and completion starts returning `MethodNotFound` too, `lspcheck compare` exits 1.
+
+**Upgrading from 0.10.0** — Rerun the reference server with 0.11.0 and export a new portable
+baseline. Review the method names before sharing it. If CI reads the baseline from the base branch,
+[land the new file before switching the workflow](https://github.com/SaltedTan/lspcheck/blob/v0.11.0/examples/ci/README.md#upgrade-to-v0110).
+You can still compare two full reports from the same older version.
+
 ### Added
 
-- A new `MethodNotFound` for an advertised method now fails `lspcheck compare` even when K1
-  already failed for a different method. Full reports and portable baselines keep the method names.
-- Comparisons show [which methods K1 gained or lost](docs/regression-comparison.md#k1-method-coverage).
-  If a failing method disappears, a pass on the remaining methods counts as a change instead of a fix.
+- Full reports and portable baselines record K1 [failure causes](https://github.com/SaltedTan/lspcheck/blob/v0.11.0/docs/regression-comparison.md#failure-causes)
+  by method. Repeated failures at different positions or in different mutation cases count once.
+- Terminal, Markdown and JSON comparisons show [which methods K1 gained or lost](https://github.com/SaltedTan/lspcheck/blob/v0.11.0/docs/regression-comparison.md#k1-method-coverage).
+  A change in methods alone keeps exit 0 when K1 still passes. Losing the whole check still
+  makes the comparison incomplete.
+
+### Changed
+
+- If a failing method disappears, a pass on the remaining methods counts as `CHANGED` instead
+  of `FIXED`. The same applies when the earlier failure occurred during mutation or the reports
+  lack the evidence needed to verify a fix.
 
 ### Documentation
 
-- The [GitHub Actions example](examples/ci/README.md) now uses v0.10.0 and shows how to keep
-  full reports private by committing only a reviewed portable baseline.
+- The [GitHub Actions example](https://github.com/SaltedTan/lspcheck/blob/v0.11.0/examples/ci/README.md)
+  uses a reviewed portable baseline from the pull request's base commit. New offline tests check
+  that replacing the candidate's copy cannot hide a regression.
 
 ## 0.10.0 (2026-12-29)
 

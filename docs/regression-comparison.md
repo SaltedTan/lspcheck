@@ -140,7 +140,7 @@ the bug or establish that the previous one was fixed.
 | --- | --- |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
-| K1 (development build) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
+| K1 (since v0.11.0) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
 
 When both verdicts are `FAIL`, any cause absent from the baseline counts as one **new failure** for
@@ -155,9 +155,9 @@ or a code on a result other than `FAIL` makes the report invalid. The same-versi
 
 ## K1 method coverage
 
-The development build compares the methods K1 judged. Suppose a server already fails K1 for
-`textDocument/documentColor`. If it starts returning `MethodNotFound` for completion too, the comparison
-exits 1 with either a full report or a portable baseline.
+With reports from v0.11.0 or later, `compare` shows which methods K1 gained or lost. Suppose a server
+already fails K1 for `textDocument/documentColor`. If it starts returning `MethodNotFound` for completion
+too, the comparison exits 1 with either a full report or a portable baseline.
 
 ```console
 NEW FAILURE  K1   MUST    FAIL -> FAIL (new: textDocument/completion)
@@ -285,9 +285,8 @@ The [worked example](#worked-example) produces this document.
 ## Using it in CI
 
 The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
-the reviewed baseline from its base commit. If your workflow uses v0.9.0, follow the
-[upgrade guide](../examples/ci/README.md#upgrade-to-portable-baselines) before switching to a
-[portable baseline](portable-baselines.md).
+the reviewed baseline from its base commit. To compare K1 by method,
+[upgrade the workflow and baseline to v0.11.0](../examples/ci/README.md#upgrade-to-v0110).
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't
