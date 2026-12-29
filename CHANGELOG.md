@@ -6,6 +6,7 @@
 
 - [`lspcheck compare`](docs/regression-comparison.md) compares two saved JSON reports by check ID.
   CI can now catch new failures and lost coverage while allowing known failures to remain.
+  Use `compare --json` for per-check results and `compare --markdown` for a GitHub Actions step summary.
 
 ## 0.8.0 (2026-12-29)
 

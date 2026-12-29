@@ -1,6 +1,6 @@
 # Comparing two server runs in CI
 
-Use `lspcheck compare [--strict] BASELINE.json CURRENT.json` to catch new failures while allowing known
+Use `lspcheck compare [OPTIONS] BASELINE.json CURRENT.json` to catch new failures while allowing known
 ones. The command reads two [JSON reports](design.md#report) locally. It leaves both files untouched and
 never starts a server, opens a workspace or replays a transcript.
 
@@ -46,7 +46,9 @@ rerun the reference server with the new binary first. Development builds can sha
   ignores unrelated fields.
 - A change in `server`, `profile` or `host` produces a warning on stderr. A new binary path is common.
   The warning names the field without printing arguments, paths, server messages or free-form details.
-  A matching profile path cannot establish that the file contents stayed the same.
+  A matching profile path cannot establish that the file contents stayed the same. For example, changing
+  which process may outlive the server can turn L9 from `FAIL` to `PASS` with no change to the server.
+  For a release comparison, run both binaries against the same checkout of the profile and its fixtures.
 
 ### Mutation runs
 
@@ -102,6 +104,53 @@ the command shows all findings, identifies any incomplete run and uses the first
 3. With `--strict`, exit **1** for a regression or new failure of a `SHOULD` or `POLICY` check.
 4. Otherwise exit **0**. New `SHOULD` and `POLICY` failures still appear in the output.
 
+## Saving a comparison
+
+```sh
+lspcheck compare before.json after.json --json comparison.json --markdown summary.md
+```
+
+Use either flag or both. Choose a new path for each file in an existing directory. The command still
+prints the terminal summary and writes the requested files even when the comparison exits 1 or 2.
+Invalid or incompatible inputs produce no comparison files. A write failure exits 2 and can leave
+an earlier output in place. Existing files are never overwritten.
+
+Markdown shows the comparison status, counts, warnings and incomplete runs. Its table lists changes
+and errors in terminal order. If there are none, the table is omitted. Neither format copies server
+arguments, paths, free-form details or mutation stop messages from the reports.
+
+### JSON format
+
+The `schema` is `lspcheck-comparison-v1`. Keep the original reports for future comparisons.
+The [worked example](#worked-example) produces this document.
+
+```json
+{
+  "schema": "lspcheck-comparison-v1",
+  "strict": false,
+  "status": 1,
+  "incomplete": false,
+  "warnings": ["server"],
+  "incomplete_runs": [],
+  "counts": {"regression": 1, "fixed": 1, "unchanged": 1},
+  "results": [
+    {"id": "J2", "basis": "MUST", "before": "pass", "after": "fail", "change": "regression"},
+    {"id": "L3", "basis": "POLICY", "before": "fail", "after": "pass", "change": "fixed"},
+    {"id": "L4", "basis": "MUST", "before": "pass", "after": "pass", "change": "unchanged"}
+  ]
+}
+```
+
+- `strict` records whether you passed `--strict`. `status` is the [comparison's exit status](#exit-status).
+  An incomplete comparison can still have status 1 when a new `MUST` failure takes precedence.
+- `incomplete` is true for current errors, lost or removed checks or any entry in `incomplete_runs`.
+  Each entry gives a `side` (`baseline` or `current`) and a `reason` (`no-verdicts` or `mutation-stopped`).
+- `warnings` lists the fields that differ among `server`, `profile` and `host`.
+- `results` includes every ID in current order, then removed IDs in baseline order. An absent verdict
+  is JSON `null`. Each `change` follows the [verdict rules](#verdict-rules) and is one of `regression`,
+  `new-failure`, `fixed`, `known-failure`, `error`, `lost`, `removed`, `gained`, `added`, `changed` or `unchanged`.
+  `counts` uses the same names and omits zeros.
+
 ## Using it in CI
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
@@ -115,12 +164,23 @@ trap 'rm -rf "$dir"' EXIT
 status=0
 lspcheck --json "$dir/current.json" -- ./server --stdio >"$dir/run.log" 2>&1 || status=$?
 case "$status" in
-  0|1) lspcheck compare --strict baseline.json "$dir/current.json" ;;
+  0|1) ;;
   *) echo "lspcheck could not complete the run (exit $status)" >&2; exit "$status" ;;
 esac
+
+status=0
+lspcheck compare --strict baseline.json "$dir/current.json" --markdown "$dir/summary.md" || status=$?
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f "$dir/summary.md" ]; then
+  if ! cat "$dir/summary.md" >> "$GITHUB_STEP_SUMMARY"; then
+    [ "$status" -ne 0 ] || status=2
+  fi
+fi
+exit "$status"
 ```
 
-The example redirects the server run's output to a temporary log and deletes it with the report on exit.
+GitHub Actions creates the step summary file in advance. Append the saved Markdown to it so earlier
+entries survive. If the append fails, the script keeps a failing comparison's exit status and
+returns 2 for an otherwise successful comparison. It deletes the temporary log, report and summary on exit.
 Keep reports private unless reviewed for [sensitive data](../SECURITY.md#sharing-evidence-safely).
 Use a trusted baseline from the target branch or a protected CI artifact. Review updates separately.
 Refreshing it automatically after a failure would accept the regression.

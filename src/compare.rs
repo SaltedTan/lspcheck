@@ -7,7 +7,7 @@
 use crate::checks::{Basis, Verdict};
 use crate::report::SCHEMA;
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::{self, Write};
 use std::marker::PhantomData;
@@ -137,11 +137,13 @@ impl Report {
 }
 
 // Declaration order is the order of the counts in the summary.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
 enum Change {
     Regression,
     NewFailure,
     Fixed,
+    #[serde(rename = "known-failure")]
     Known,
     Error,
     Lost,
@@ -149,6 +151,7 @@ enum Change {
     Gained,
     Added,
     Changed,
+    #[serde(rename = "unchanged")]
     Same,
 }
 
@@ -193,10 +196,139 @@ impl Change {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Warning {
+    Server,
+    Profile,
+    Host,
+}
+
+impl Warning {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::Server => "server command differs",
+            Self::Profile => "profile differs",
+            Self::Host => "host differs",
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Reason {
+    NoVerdicts,
+    MutationStopped,
+}
+
+#[derive(Serialize)]
+struct IncompleteRun {
+    side: &'static str,
+    reason: Reason,
+}
+
+impl fmt::Display for IncompleteRun {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let reason = match self.reason {
+            Reason::NoVerdicts => "has no PASS or FAIL verdicts",
+            Reason::MutationStopped => "mutation run stopped early",
+        };
+        write!(f, "{} {reason}", self.side)
+    }
+}
+
+#[derive(Serialize)]
+struct Finding {
+    id: String,
+    basis: Basis,
+    before: Option<Verdict>,
+    after: Option<Verdict>,
+    change: Change,
+}
+
+/// The comparison document. Only validated IDs and fixed vocabulary cross
+/// this boundary. In particular, never copy a report's free-form details.
+#[derive(Serialize)]
 pub struct Comparison {
-    pub warnings: Vec<&'static str>,
-    pub summary: String,
+    schema: &'static str,
+    strict: bool,
     pub status: i32,
+    incomplete: bool,
+    warnings: Vec<Warning>,
+    incomplete_runs: Vec<IncompleteRun>,
+    counts: BTreeMap<Change, usize>,
+    results: Vec<Finding>,
+}
+
+impl Comparison {
+    pub fn warnings(&self) -> impl Iterator<Item = &'static str> {
+        self.warnings.iter().map(Warning::label)
+    }
+
+    fn totals(&self) -> String {
+        self.counts.iter().map(|(change, &n)| change.count(n)).collect::<Vec<_>>().join(", ")
+    }
+
+    fn changes(&self) -> impl Iterator<Item = &Finding> {
+        self.results.iter().filter(|r| !matches!(r.change, Change::Same | Change::Known))
+    }
+
+    pub fn terminal(&self) -> String {
+        let mut out = String::new();
+        for issue in &self.incomplete_runs {
+            writeln!(out, "INCOMPLETE  {issue}").unwrap();
+        }
+        for r in self.changes() {
+            let added = if r.before.is_none() && r.change != Change::Added { " (added)" } else { "" };
+            writeln!(
+                out,
+                "{:<11}  {:<3}  {:<6}  {} -> {}{added}",
+                r.change.label().to_ascii_uppercase(),
+                r.id,
+                r.basis.label(),
+                r.before.map_or("ABSENT", Verdict::label),
+                r.after.map_or("ABSENT", Verdict::label)
+            )
+            .unwrap();
+        }
+        writeln!(out, "{}", self.totals()).unwrap();
+        out
+    }
+
+    pub fn markdown(&self) -> String {
+        let mode = if self.strict { " (strict)" } else { "" };
+        let mut out = format!("## lspcheck comparison{mode}\n\n**Exit {}** · {}\n", self.status, self.totals());
+        if self.incomplete {
+            out.push_str("\n**Coverage is incomplete.**\n");
+        }
+        if !self.incomplete_runs.is_empty() || !self.warnings.is_empty() {
+            out.push('\n');
+        }
+        for issue in &self.incomplete_runs {
+            writeln!(out, "- {issue}").unwrap();
+        }
+        for warning in self.warnings() {
+            writeln!(out, "- Warning: {warning}").unwrap();
+        }
+        // IDs contain only ASCII capitals and digits. Every other cell
+        // comes from an enum, so no report text can introduce Markdown.
+        for (i, r) in self.changes().enumerate() {
+            if i == 0 {
+                out.push_str("\n| Check | Basis | Baseline | Current | Change |\n| --- | --- | --- | --- | --- |\n");
+            }
+            writeln!(
+                out,
+                "| {} | {} | {} | {} | {} |",
+                r.id,
+                r.basis.label(),
+                r.before.map_or("ABSENT", Verdict::label),
+                r.after.map_or("ABSENT", Verdict::label),
+                r.change.label()
+            )
+            .unwrap();
+        }
+        out
+    }
 }
 
 fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparison, String> {
@@ -211,30 +343,29 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
 
     let mut warnings = Vec::new();
     if baseline.server != current.server {
-        warnings.push("server command differs");
+        warnings.push(Warning::Server);
     }
     if baseline.profile != current.profile {
-        warnings.push("profile differs");
+        warnings.push(Warning::Profile);
     }
     if baseline.host != current.host {
-        warnings.push("host differs");
+        warnings.push(Warning::Host);
     }
 
-    let mut summary = String::new();
-    let mut incomplete = false;
+    let mut incomplete_runs = Vec::new();
     for (side, report) in [("baseline", baseline), ("current", current)] {
         if !report.rows().any(|row| matches!(row.verdict, Verdict::Pass | Verdict::Fail)) {
-            incomplete = true;
-            writeln!(summary, "INCOMPLETE  {side} has no PASS or FAIL verdicts").unwrap();
+            incomplete_runs.push(IncompleteRun { side, reason: Reason::NoVerdicts });
         }
         // cases_run counts starts. Even the final case can be interrupted.
         if let Some(Object(m)) = &report.mutation
             && (m.cases_run < m.cases || m.stopped.is_some())
         {
-            incomplete = true;
-            writeln!(summary, "INCOMPLETE  {side} mutation run stopped early").unwrap();
+            incomplete_runs.push(IncompleteRun { side, reason: Reason::MutationStopped });
         }
     }
+    let mut incomplete = !incomplete_runs.is_empty();
+    let mut results = Vec::new();
     let mut must_failed = false;
     let mut counts = BTreeMap::new();
     let removed = baseline.rows().filter(|row| !new.contains_key(row.id.as_str()));
@@ -248,26 +379,13 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
         let change = Change::between(from, to);
         *counts.entry(change).or_insert(0) += 1;
         match change {
-            Change::Same | Change::Known => continue,
             Change::Regression | Change::NewFailure => must_failed |= row.basis == Basis::Must,
             Change::Error | Change::Lost | Change::Removed => incomplete = true,
             _ => {}
         }
-        let added = if before.is_none() && change != Change::Added { " (added)" } else { "" };
-        writeln!(
-            summary,
-            "{:<11}  {:<3}  {:<6}  {} -> {}{added}",
-            change.label().to_ascii_uppercase(),
-            row.id,
-            row.basis.label(),
-            from.map_or("ABSENT", Verdict::label),
-            to.map_or("ABSENT", Verdict::label)
-        )
-        .unwrap();
+        results.push(Finding { id: row.id.clone(), basis: row.basis, before: from, after: to, change });
     }
     let failed = counts.contains_key(&Change::Regression) || counts.contains_key(&Change::NewFailure);
-    let totals: Vec<_> = counts.into_iter().map(|(change, n)| change.count(n)).collect();
-    writeln!(summary, "{}", totals.join(", ")).unwrap();
     // Match report::exit_code's precedence, counting only new failures.
     let status = if must_failed {
         1
@@ -278,7 +396,16 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     } else {
         0
     };
-    Ok(Comparison { warnings, summary, status })
+    Ok(Comparison {
+        schema: "lspcheck-comparison-v1",
+        strict,
+        status,
+        incomplete,
+        warnings,
+        incomplete_runs,
+        counts,
+        results,
+    })
 }
 
 /// Read both reports before emitting any comparison, even if only the last
@@ -340,6 +467,21 @@ mod tests {
                             _ => 0,
                         };
                         assert_eq!(result.status, status, "{before:?} -> {after:?}, {basis:?}, strict={strict}");
+                        let doc = json!(result);
+                        let name = expected.label().replace(' ', "-");
+                        assert_eq!(
+                            doc["results"][1],
+                            json!({
+                                "id": "ZZ12", "basis": basis, "before": before, "after": after, "change": name
+                            })
+                        );
+                        assert_eq!(doc["counts"][&name], if expected == Same { 2 } else { 1 });
+                        assert_eq!(doc["incomplete"], status == 2);
+                        assert_eq!(doc["status"], status);
+                        assert_eq!(doc["strict"], strict);
+                        let md = result.markdown();
+                        assert_eq!(md.contains("| ZZ12 |"), !matches!(expected, Same | Known));
+                        assert_eq!(md.contains("Coverage is incomplete"), status == 2);
                     }
                 }
             }
@@ -352,8 +494,13 @@ mod tests {
         let new = report(&[("A5", Pass), ("A4", Pass), ("A3", Fail), ("A6", Fail), ("A7", Verdict::Error)]);
         let result = compare(&old, &new, false).unwrap();
         assert_eq!(result.status, 1);
+        assert!(result.incomplete);
+        assert!(result.markdown().contains("Coverage is incomplete"));
+        let doc = json!(result);
+        let ids: Vec<_> = doc["results"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["A5", "A4", "A3", "A6", "A7", "A1", "A2"]);
         let lines: Vec<_> =
-            result.summary.lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
+            result.terminal().lines().map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect();
         assert_eq!(
             lines,
             [
@@ -368,7 +515,8 @@ mod tests {
         );
         let reordered = report(&[("A5", Pass), ("A4", Fail), ("A3", Pass), ("A2", Fail), ("A1", Skip)]);
         let result = compare(&old, &reordered, true).unwrap();
-        assert_eq!(result.summary, "2 known failures, 3 unchanged\n");
+        assert_eq!(result.terminal(), "2 known failures, 3 unchanged\n");
+        assert!(!result.markdown().contains("| Check |"));
         assert_eq!(result.status, 0);
     }
 
@@ -385,7 +533,8 @@ mod tests {
         for (a, b, side) in [(&empty, &pass, "baseline"), (&pass, &empty, "current")] {
             let result = compare(a, b, false).unwrap();
             assert_eq!(result.status, 2);
-            assert!(result.summary.contains(&format!("{side} has no PASS or FAIL")));
+            assert!(result.terminal().contains(&format!("{side} has no PASS or FAIL")));
+            assert_eq!(json!(result)["incomplete_runs"], json!([{"side":side, "reason":"no-verdicts"}]));
         }
     }
 
@@ -469,8 +618,16 @@ mod tests {
         let mut m = plan;
         m["cases_run"] = json!(1);
         let partial = parse(&m).unwrap();
-        for (a, b) in [(&good, &partial), (&partial, &good)] {
-            assert_eq!(compare(a, b, false).unwrap().status, 2);
+        m["cases_run"] = json!(2);
+        m["stopped"] = json!("PRIVATE");
+        let stopped = parse(&m).unwrap();
+        for (a, b, side) in [(&good, &partial, "current"), (&stopped, &good, "baseline")] {
+            let result = compare(a, b, false).unwrap();
+            assert_eq!(result.status, 2);
+            let doc = json!(result);
+            assert_eq!(doc["incomplete_runs"], json!([{"side":side, "reason":"mutation-stopped"}]));
+            assert!(result.markdown().contains(&format!("{side} mutation run stopped early")));
+            assert!(!doc.to_string().contains("PRIVATE") && !result.markdown().contains("PRIVATE"));
         }
     }
 
@@ -484,8 +641,11 @@ mod tests {
         doc["results"][0]["detail"] = json!("PRIVATE");
         doc["other"] = json!([{"private":"PRIVATE"}]);
         let result = compare(&old, &Report::parse(&doc.to_string()).unwrap(), false).unwrap();
-        assert_eq!(result.warnings, ["server command differs", "profile differs", "host differs"]);
-        assert_eq!(result.summary, "1 unchanged\n");
+        assert_eq!(
+            result.warnings().collect::<Vec<_>>(),
+            ["server command differs", "profile differs", "host differs"]
+        );
+        assert_eq!(result.terminal(), "1 unchanged\n");
         assert_eq!(result.status, 0);
     }
 
@@ -495,6 +655,6 @@ mod tests {
         let with_extra = VALID.replace(r#""id":"F1""#, &format!(r#""id":"F1","extra":{deep}"#));
         let old = Report::parse(VALID).unwrap();
         let new = Report::parse(&with_extra).unwrap();
-        assert_eq!(compare(&old, &new, false).unwrap().summary, "1 unchanged\n");
+        assert_eq!(compare(&old, &new, false).unwrap().terminal(), "1 unchanged\n");
     }
 }

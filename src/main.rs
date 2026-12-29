@@ -11,7 +11,7 @@ use lspcheck::report;
 use std::ffi::OsString;
 use std::io::Write;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Checks that a language server speaks the Language Server Protocol correctly.
@@ -118,6 +118,12 @@ enum Cmd {
         /// Also fail on new SHOULD and POLICY failures.
         #[arg(long)]
         strict: bool,
+        /// Save every check's before and after verdicts as JSON in a new file.
+        #[arg(long, value_name = "PATH")]
+        json: Option<PathBuf>,
+        /// Save the comparison as a Markdown summary in a new file.
+        #[arg(long, value_name = "PATH")]
+        markdown: Option<PathBuf>,
     },
     /// Re-run a recorded session against a server, without judging checks.
     Replay {
@@ -138,6 +144,45 @@ enum Cmd {
     },
 }
 
+// Publish only complete files. Never overwrite either input, even through
+// a hard link, or silently replace one output with the other.
+fn write_comparison(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    file.write_all(text.as_bytes())?;
+    file.persist_noclobber(path)?;
+    Ok(())
+}
+
+fn run_comparison(
+    baseline: &Path,
+    current: &Path,
+    strict: bool,
+    json: Option<&Path>,
+    markdown: Option<&Path>,
+) -> Result<i32, String> {
+    let comparison = compare::files(baseline, current, strict)?;
+    if json.is_some() && json == markdown {
+        return Err("use different paths for --json and --markdown".into());
+    }
+    for warning in comparison.warnings() {
+        let _ = writeln!(std::io::stderr().lock(), "warning: {warning}");
+    }
+    std::io::stdout()
+        .lock()
+        .write_all(comparison.terminal().as_bytes())
+        .map_err(|e| format!("can't write the comparison: {e}"))?;
+    // tempfile errors can include the output directory and a random name.
+    if let Some(path) = markdown {
+        write_comparison(path, &comparison.markdown())
+            .map_err(|e| format!("can't create --markdown file: {}", e.kind()))?;
+    }
+    if let Some(path) = json {
+        let text = serde_json::to_string_pretty(&comparison).expect("comparison serializes");
+        write_comparison(path, &(text + "\n")).map_err(|e| format!("can't create --json file: {}", e.kind()))?;
+    }
+    Ok(comparison.status)
+}
+
 fn main() {
     if std::env::args_os().nth(1).is_some_and(|a| a == SENTINEL_ARG) {
         return process::run_sentinel();
@@ -149,18 +194,9 @@ fn main() {
         }
         return;
     }
-    if let Some(Cmd::Compare { baseline, current, strict }) = cli.command {
-        match compare::files(&baseline, &current, strict) {
-            Ok(comparison) => {
-                for warning in comparison.warnings {
-                    let _ = writeln!(std::io::stderr().lock(), "warning: {warning}");
-                }
-                if let Err(e) = std::io::stdout().lock().write_all(comparison.summary.as_bytes()) {
-                    let _ = writeln!(std::io::stderr().lock(), "lspcheck compare: can't write the comparison: {e}");
-                    std::process::exit(2);
-                }
-                std::process::exit(comparison.status);
-            }
+    if let Some(Cmd::Compare { baseline, current, strict, json, markdown }) = cli.command {
+        match run_comparison(&baseline, &current, strict, json.as_deref(), markdown.as_deref()) {
+            Ok(status) => std::process::exit(status),
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "lspcheck compare: {e}");
                 std::process::exit(2);
