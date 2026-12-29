@@ -17,7 +17,8 @@ unregistered dynamically, or one it could register dynamically when lspcheck mis
 v0.7.1: L5 is judged in a scenario of its own, `after-shutdown`; L4's and L5's scenarios go on answering the server for
 300 ms before `shutdown`; the workspace path is canonical on Windows too; and the sentinel stops the server's process
 group when lspcheck is stopped partway.
-Unreleased: a profile's [`[client].remove_capabilities`](#profiles-optional-toml) removes client capability paths
+Unreleased: [L9](#lifecycle) now checks the server's descendants on Windows.
+A profile's [`[client].remove_capabilities`](#profiles-optional-toml) removes client capability paths
 before `[client.capabilities]` is merged; and F1 is `ERROR`, not `FAIL`, on a frame cut short once lspcheck has closed
 a running server's stdin to stop it, not only once it has signalled it.
 [F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
@@ -176,13 +177,24 @@ may hold its stdin without reading it), but not while it prepares one, which can
   `exit` but writes to stdout more often than once per timeout, or writes to it as lspcheck stops it, is `error`, not
   failed. Stderr counts only during the wait, since terraform-ls writes to it as lspcheck stops it.
 
-For L9, once the server has exited (by itself; a scenario where lspcheck had to stop it doesn't count), lspcheck
-searches for its descendants: the members of its process group, every process descended from one of them whatever its
-group (so a child that called `setsid` is found while its parent lives), and on Linux, where lspcheck is a child
-subreaper, processes reparented to lspcheck and their descendants. Group members and reparented processes are certain.
-A process found only through its parent is not: a listing of processes isn't taken at one instant, and a pid read as a
-parent may meanwhile pass to an unrelated process. On Linux such a process is confirmed once a second listing, begun
-after the first, shows the same parent (same pid and start time, in clock ticks since boot, which the wall clock
+L9 checks what the server left running when it exited on its own. A scenario where lspcheck had to stop the
+server doesn't count.
+
+On Windows, the server and its children inherit lspcheck's job object at creation. Before spawning the server,
+lspcheck checks that the job contains no other programs. It excludes Windows' own console host
+(`System32\conhost.exe`). After the server exits, lspcheck opens each listed process and checks job membership
+and liveness through its handle. It lists the job again while holding the handles, in case a process started a
+child and exited during inspection. Cleanup verifies membership on each handle it uses to stop a process,
+so a reused process id can't cause it to stop an unrelated process. If job setup or inspection fails, sessions
+overlap, or processes from an earlier session remain, the search is inconclusive. The job itself stays open
+until lspcheck exits.
+
+On Unix lspcheck searches the server's process group and all descendants of its members, even those that left
+the group (so a child that called `setsid` is found while its parent lives). On Linux, where lspcheck is a child
+subreaper, it also finds processes reparented to lspcheck and their descendants. Group membership and reparenting
+both establish that a process belonged to the server. A parent link alone needs confirmation because a process
+listing takes time and a parent's pid may meanwhile pass to an unrelated process. On Linux a second listing, begun
+after the first, must show the same parent (same pid and start time, in clock ticks since boot, which the wall clock
 doesn't move), still a group member or reparented if it was one, still named by the same child, and the child didn't
 start before the parent. While links keep changing, lspcheck lists again, a few times at most; what it confirmed
 meanwhile stays confirmed, and what it couldn't stays unconfirmed. On macOS `ps` gives start times only to the second,
@@ -192,7 +204,9 @@ unconfirmed processes are left, it is `error`, naming them and why their links w
 deadline, 5 s after the grace: no listing starts after it, and each `ps` run gets at most 5 s and no more than the time
 left. A listing already under way finishes, and a `ps` run that times out is given up to another second to be reaped,
 so a search can end a little past its deadline, but always within a bound. The final cleanup sweep keeps scanning
-for up to 2 s, retrying a listing that fails, and notes in the transcript if none worked. On macOS lspcheck reads at most 16 MiB of `ps`'s output; more, or a read cut short, makes the search fail.
+for up to 2 s. A failed scan is retried and its error goes in the transcript if no later scan succeeds. L9's
+cleanup warning names survivors of the last successful scan. Only fresh observations can authorize cleanup.
+On macOS lspcheck reads at most 16 MiB of `ps`'s output; more, or a read cut short, makes the search fail.
 It searches again until it finds none or the 1 s grace has passed. A process counts as left behind only if a search
 begun once the grace is over still finds it, since one begun earlier may have seen a process that exited before the
 grace ended. For the same reason a search that fails earlier is tried again, and only the failure of one begun once
@@ -801,7 +815,8 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   sent. Without `positions`, K1 uses identifier-like tokens of the document; without `[document]`, its own
   `lspcheck-k1.txt`.
 - **`allow.descendants`.** L9 doesn't fail for a leftover process whose name (as lspcheck reports it: on Linux the
-  kernel's command name, at most 15 bytes) is in the list. A `PASS` detail names what was allowed, per scenario; a
+  kernel's command name, at most 15 bytes) is in the list. On Windows the name includes the extension, omits the
+  directory and ignores ASCII case. A `PASS` detail names what was allowed, per scenario; a
   leftover not on the list fails as before, and the detail of that failure names the allowed ones too.
 - **`allow.skip`.** Each entry needs an `id` in the catalogue and a non-empty `reason`; an id listed twice is an
   error. A skipped check reports `SKIP` with `skipped by the profile: <reason>` and doesn't affect the exit status. A
@@ -877,7 +892,8 @@ Single crate, `src/` modules:
   names that directory over the sentinel's stdin, never as an argument. A workspace is still left behind if lspcheck is
   stopped before the server's sentinel has started, such as while a profile's workspace files are being copied, or after
   its own clean-up has ended the sentinel but before it has removed the workspace. Kill escalation:
-  SIGTERM, grace, SIGKILL. Descendant scan: Linux `/proc`, macOS `proc_listpids`; none on Windows yet.
+  SIGTERM, grace, SIGKILL. The descendant search uses `/proc` on Linux, `ps` on macOS and the job's process
+  list on Windows.
 - `session`: tokio tasks for stdout (parsed there, so framing evidence is complete even if replies aren't consumed)
   and stderr (always drained); stdin writes bounded by a deadline. Generated request ids are random positive 31-bit
   integers, so a server can't prepare a reply before it sees the request (output already read when a request is sent

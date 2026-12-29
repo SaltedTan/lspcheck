@@ -23,10 +23,14 @@
 //! a process lspcheck started itself. Otherwise a descendant that left the
 //! group and outlived its parent can't be found, and [`Coverage`] says so.
 //!
-//! On Windows only the server process itself is tracked so far. lspcheck puts
-//! itself in a job object there ([`stop_children_with_lspcheck`]), which stops
-//! the server and its descendants once lspcheck is gone, but isn't used to find
-//! leftovers.
+//! On Windows the lspcheck binary puts itself in a job object
+//! ([`stop_children_with_lspcheck`]), which stops the server and its
+//! descendants once lspcheck is gone. A process is in its parent's job from
+//! its creation and can't leave it, so the job's other members are also where
+//! lspcheck finds what a server left behind. They are one server's only if the
+//! job held nothing but lspcheck before that server started and no other
+//! session ran meanwhile; otherwise the search fails rather than guess, and
+//! lspcheck stops none of them.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -98,8 +102,8 @@ impl AsRef<ProcInfo> for ProcInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Found {
     /// Processes lspcheck is sure were the server's: members of its group,
-    /// processes reparented to lspcheck, and those joined to one of these by
-    /// parent links lspcheck confirmed.
+    /// members of the Windows job, processes reparented to lspcheck, and
+    /// those joined to one of these by parent links lspcheck confirmed.
     pub confirmed: Vec<ProcInfo>,
     pub unconfirmed: Option<Unconfirmed>,
 }
@@ -128,15 +132,17 @@ pub enum Coverage {
     /// The process group and its members' descendants: one that called
     /// `setsid` is invisible once its parent has exited.
     GroupOnly,
-    /// Nothing: this platform isn't supported yet.
+    /// Every process in lspcheck's job object, which descendants can't leave
+    /// (Windows).
+    Job,
+    /// Descendant tracking is unavailable or was never enabled.
     None,
 }
 
 static SUBREAPER: AtomicBool = AtomicBool::new(false);
 static ACTIVE_SESSIONS: AtomicUsize = AtomicUsize::new(0);
-/// Set once two sessions have run at the same time. Their descendants may then
-/// be adopted in either session's lifetime, so neither can tell whose an
-/// adopted process is, now or later.
+/// Once sessions overlap we can't attribute adopted children on Linux or
+/// members of the shared job on Windows to a particular server.
 static OVERLAPPED: AtomicBool = AtomicBool::new(false);
 static SPAWNED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 
@@ -152,64 +158,23 @@ pub fn enable_subreaper() -> bool {
 }
 
 /// Makes Windows stop every process lspcheck starts, and theirs, once lspcheck
-/// is gone, however it ends. Call once, early, before starting any. On Unix
-/// the sentinel does it, so this does nothing there.
+/// is gone, however it ends, and lets sessions find what their servers leave
+/// behind. Call once, early, from a binary that starts no children except
+/// sessions: any other would be taken for the server's. On Unix the sentinel
+/// does it, so this does nothing there.
 pub fn stop_children_with_lspcheck() {
     #[cfg(windows)]
-    job::join_kill_on_close();
-}
-
-#[cfg(windows)]
-mod job {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-
-    /// Puts lspcheck in a job that Windows ends with its last handle. lspcheck
-    /// holds the only one until it is gone. A process is in its parent's job
-    /// from the start, so a server's children can't slip out by starting
-    /// before lspcheck has seen the server. If any step fails, lspcheck runs
-    /// without the job.
-    pub fn join_kill_on_close() {
-        let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
-            BasicLimitInformation: windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_LIMIT_INFORMATION {
-                LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // SAFETY: `limits` is the structure this information class takes, with
-        // its size, and outlives the call; the handles are the job's own and
-        // the current process's pseudo-handle. The job has no name and its
-        // handle isn't inheritable, so no other process can hold it open.
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if job.is_null() {
-                return;
-            }
-            let set = SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&limits).cast(),
-                size_of_val(&limits) as u32,
-            );
-            // Joined last: closing the handle of a job lspcheck is in would
-            // end lspcheck.
-            if set == 0 || AssignProcessToJobObject(job, GetCurrentProcess()) == 0 {
-                CloseHandle(job);
-            }
-        }
-    }
+    windows::join_job();
 }
 
 /// What a leftover search can see right now.
 pub fn coverage() -> Coverage {
-    if !cfg!(unix) {
-        Coverage::None
-    } else if SUBREAPER.load(Ordering::SeqCst)
+    #[cfg(windows)]
+    return if windows::job_requested() { Coverage::Job } else { Coverage::None };
+    #[cfg(not(any(unix, windows)))]
+    return Coverage::None;
+    #[cfg(unix)]
+    if SUBREAPER.load(Ordering::SeqCst)
         && !OVERLAPPED.load(Ordering::SeqCst)
         && ACTIVE_SESSIONS.load(Ordering::SeqCst) == 1
     {
@@ -219,11 +184,16 @@ pub fn coverage() -> Coverage {
     }
 }
 
-/// Registers a running session and the processes it started.
-pub(crate) fn session_started(pids: &[i32]) {
+/// Registers a session, before it starts any process: another session that
+/// sees one of its processes then also sees that the two overlapped.
+pub(crate) fn session_started() {
     if ACTIVE_SESSIONS.fetch_add(1, Ordering::SeqCst) >= 1 {
         OVERLAPPED.store(true, Ordering::SeqCst);
     }
+}
+
+/// Registers the processes a session started.
+pub(crate) fn session_spawned(pids: &[i32]) {
     SPAWNED.lock().expect("spawned lock").extend_from_slice(pids);
 }
 
@@ -914,10 +884,491 @@ mod unix {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(crate) use windows::Group;
+#[cfg(windows)]
+pub use windows::{reap_adopted, run_sentinel};
+
+#[cfg(windows)]
+mod windows {
+    use super::{Found, OVERLAPPED, ProcInfo};
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::mem::offset_of;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_BASIC_PROCESS_ID_LIST, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+        TerminateProcess, WaitForSingleObject,
+    };
+
+    /// The job lspcheck is in, or why it isn't in one; unset if it never
+    /// tried. Never dropped: closing the job's last handle ends lspcheck.
+    static JOB: OnceLock<Result<Job, String>> = OnceLock::new();
+
+    /// The most processes a listing holds.
+    const MAX_LISTED: usize = 64 * 1024;
+
+    /// Puts lspcheck in a job that Windows ends with its last handle. lspcheck
+    /// holds the only one until it is gone. A process is in its parent's job
+    /// from the start, so a server's children can't slip out by starting
+    /// before lspcheck has seen the server. If any step fails, lspcheck runs
+    /// without the job, and every search for leftovers fails saying why.
+    pub(super) fn join_job() {
+        JOB.get_or_init(|| {
+            let join = || {
+                let job = Job::kill_on_close()?;
+                // Joined last: closing the handle of a job lspcheck is in
+                // would end lspcheck.
+                // SAFETY: the pseudo-handle is always valid.
+                job.assign(unsafe { BorrowedHandle::borrow_raw(GetCurrentProcess()) })?;
+                Ok(job)
+            };
+            join().map_err(|e: io::Error| format!("lspcheck couldn't put itself in a job object: {e}"))
+        });
+    }
+
+    pub(super) fn job_requested() -> bool {
+        JOB.get().is_some()
+    }
+
+    #[derive(Debug)]
+    struct Job(OwnedHandle);
+
+    impl Job {
+        /// A job without a name, whose handle isn't inheritable, so no other
+        /// process can hold it open.
+        fn kill_on_close() -> io::Result<Job> {
+            let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+                BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            // SAFETY: `limits` is the structure this information class takes,
+            // with its size, and outlives the call; the handle is a new job's,
+            // owned by nothing else.
+            unsafe {
+                let raw = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if raw.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                let job = Job(OwnedHandle::from_raw_handle(raw));
+                let set = SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::from_ref(&limits).cast(),
+                    size_of_val(&limits) as u32,
+                );
+                if set == 0 { Err(io::Error::last_os_error()) } else { Ok(job) }
+            }
+        }
+
+        fn assign(&self, process: BorrowedHandle) -> io::Result<()> {
+            // SAFETY: both handles are open for the call.
+            let ok = unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) };
+            if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        }
+
+        /// The ids of the job's processes, those in jobs nested in it included.
+        fn pids(&self) -> io::Result<Vec<u32>> {
+            // The ids are pointer-sized and follow two 32-bit counts, so a
+            // buffer of `usize` is aligned for the whole structure.
+            const HEADER: usize = offset_of!(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList) / size_of::<usize>();
+            let mut room = 256;
+            loop {
+                let mut buffer = vec![0usize; HEADER + room];
+                // SAFETY: the buffer is writable for the size given, and
+                // aligned for the structure this information class writes; its
+                // header is initialized whatever the call wrote.
+                let (ok, error, assigned, listed) = unsafe {
+                    let ok = QueryInformationJobObject(
+                        self.0.as_raw_handle(),
+                        JobObjectBasicProcessIdList,
+                        buffer.as_mut_ptr().cast(),
+                        size_of_val(&buffer[..]) as u32,
+                        std::ptr::null_mut(),
+                    );
+                    let error = io::Error::last_os_error();
+                    let counts = buffer.as_ptr().cast::<u32>();
+                    (ok != 0, error, *counts as usize, *counts.add(1) as usize)
+                };
+                if !ok && error.raw_os_error() != Some(ERROR_MORE_DATA as i32) {
+                    return Err(error);
+                }
+                if ok && listed >= assigned && listed <= room {
+                    return Ok(buffer[HEADER..HEADER + listed].iter().map(|&pid| pid as u32).collect());
+                }
+                if room >= MAX_LISTED {
+                    return Err(io::Error::other(format!("the job has more than {MAX_LISTED} processes")));
+                }
+                room *= 2;
+            }
+        }
+
+        fn others(&self) -> Result<Vec<u32>, String> {
+            let mut pids = self.pids().map_err(|e| format!("couldn't list processes in the job: {e}"))?;
+            pids.retain(|&pid| pid != std::process::id());
+            Ok(pids)
+        }
+
+        /// A listed parent can start a child and exit before we open it.
+        /// Keep the handles (including console hosts) until a second listing
+        /// confirms that every remaining id is one we inspected. If a new
+        /// process appeared, the caller must retry or report an error.
+        fn inspect(&self, pids: Vec<u32>, deadline: Instant) -> Result<Vec<ProcInfo>, String> {
+            if pids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut seen = BTreeMap::new();
+            for pid in pids {
+                if Instant::now() >= deadline {
+                    return Err("the time limit for inspecting the job expired".into());
+                }
+                if let Some(member) =
+                    self.member(pid, 0).map_err(|e| format!("couldn't inspect pid {pid} in the job: {e}"))?
+                {
+                    seen.insert(pid, member);
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err("the time limit for inspecting the job expired".into());
+            }
+            let mut confirmed = Vec::new();
+            for pid in self.others()? {
+                let Some(member) = seen.get(&pid) else {
+                    return Err(format!("pid {pid} appeared in the job during inspection"));
+                };
+                if !member.console_host {
+                    confirmed.push(member.info.clone());
+                }
+            }
+            Ok(confirmed)
+        }
+
+        /// The process `pid`, if it is a running member of the job. An id
+        /// from a listing may have passed to an unrelated process, so
+        /// membership is judged by the handle, which can't.
+        fn member(&self, pid: u32, extra_access: u32) -> io::Result<Option<Member>> {
+            // Wine requires full query rights for IsProcessInJob. On Windows
+            // a process may grant only limited query rights, which suffice.
+            let access = PROCESS_SYNCHRONIZE | extra_access;
+            // SAFETY: a plain call; a handle it returns is owned by nothing else.
+            let handle = unsafe {
+                let mut raw = OpenProcess(access | PROCESS_QUERY_INFORMATION, 0, pid);
+                if raw.is_null() && io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                    raw = OpenProcess(access | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                }
+                if raw.is_null() {
+                    let error = io::Error::last_os_error();
+                    // No process has this id any more.
+                    let gone = error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32);
+                    return if gone { Ok(None) } else { Err(error) };
+                }
+                OwnedHandle::from_raw_handle(raw)
+            };
+            let mut inside = 0;
+            // SAFETY: both handles are open, and `inside` outlives the call.
+            if unsafe { IsProcessInJob(handle.as_raw_handle(), self.0.as_raw_handle(), &mut inside) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if inside == 0 || !running(&handle)? {
+                return Ok(None);
+            }
+            let path = match image_path(&handle) {
+                Ok(path) => path,
+                // It may have exited since.
+                Err(_) if !running(&handle)? => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let console_host = is_console_host(&path, std::env::var("SystemRoot").ok().as_deref());
+            let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+            Ok(Some(Member { info: ProcInfo { pid: pid as i32, ppid: 0, pgid: 0, name }, handle, console_host }))
+        }
+    }
+
+    /// A process found in a job, with a handle that keeps its id its own.
+    #[derive(Debug)]
+    struct Member {
+        info: ProcInfo,
+        handle: OwnedHandle,
+        console_host: bool,
+    }
+
+    impl Member {
+        /// Begins ending the process. One that is already exiting refuses, so
+        /// only a later listing tells whether it is gone.
+        fn terminate(&self) {
+            // SAFETY: the handle is open, with the right to terminate.
+            unsafe { TerminateProcess(self.handle.as_raw_handle(), 1) };
+        }
+    }
+
+    fn running(process: &OwnedHandle) -> io::Result<bool> {
+        // SAFETY: the handle is open; with no time to wait, this only looks.
+        match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+            WAIT_TIMEOUT => Ok(true),
+            WAIT_OBJECT_0 => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    fn image_path(process: &OwnedHandle) -> io::Result<String> {
+        // The longest path Windows allows.
+        let mut path = vec![0u16; 32 * 1024];
+        let mut len = path.len() as u32;
+        // SAFETY: the buffer is writable for the `len` characters given, and
+        // both outlive the call.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(process.as_raw_handle(), PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len)
+        };
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(String::from_utf16_lossy(&path[..len as usize])) }
+    }
+
+    /// Whether `path` is Windows' own console host. Windows starts one for a
+    /// console program that has no console to share, and ends it after the
+    /// console's last program, so it isn't something the server left behind;
+    /// a program still using the console is in the job itself.
+    fn is_console_host(path: &str, system_root: Option<&str>) -> bool {
+        system_root.is_some_and(|root| {
+            path.eq_ignore_ascii_case(&format!("{}\\System32\\conhost.exe", root.trim_end_matches('\\')))
+        })
+    }
+
+    /// The server and its descendants: what is in lspcheck's job besides
+    /// lspcheck while the session runs.
+    #[derive(Debug)]
+    pub struct Group {
+        /// Pids that belong to lspcheck's own bookkeeping; none here.
+        pub own: Vec<i32>,
+        /// Why the job's members can't be taken for this server's, if so.
+        unattributable: Option<String>,
+        /// Keeps the server's pid from passing to one of its descendants.
+        server: Option<OwnedHandle>,
+        closed: bool,
+    }
+
+    impl Group {
+        /// Call before starting the server, with the session registered:
+        /// whatever is in the job by now isn't the server's.
+        pub fn start() -> Group {
+            let mut group = Group { own: Vec::new(), unattributable: None, server: None, closed: false };
+            if JOB.get().is_none() {
+                // Enabling tracking later cannot retroactively cover a server
+                // which may already have been spawned outside the job.
+                group.unattributable = Some("the session started before tracking was enabled".into());
+                return group;
+            }
+            group.unattributable = match group.members(Instant::now() + Duration::from_secs(5)) {
+                Ok(before) if before.is_empty() => None,
+                Ok(before) => {
+                    let before: Vec<String> = before.iter().map(ProcInfo::to_string).collect();
+                    Some(format!(
+                        "processes were already running in the job before the server started: {}",
+                        before.join(", ")
+                    ))
+                }
+                Err(why) => Some(why),
+            };
+            group
+        }
+
+        /// Holds on to the server just started.
+        pub fn hold_server(&mut self, child: &tokio::process::Child) {
+            // SAFETY: `child` keeps its handle open during the call.
+            let held =
+                child.raw_handle().and_then(|raw| unsafe { BorrowedHandle::borrow_raw(raw) }.try_clone_to_owned().ok());
+            if held.is_none() {
+                self.unattributable.get_or_insert("lspcheck couldn't keep a handle to the server".into());
+            }
+            self.server = held;
+        }
+
+        fn members(&self, deadline: Instant) -> Result<Vec<ProcInfo>, String> {
+            let job = match JOB.get() {
+                None => return Ok(Vec::new()),
+                Some(job) => job.as_ref().map_err(String::clone)?,
+            };
+            if let Some(why) = &self.unattributable {
+                return Err(why.clone());
+            }
+            if Instant::now() >= deadline {
+                return Err("the time limit for inspecting the job expired".into());
+            }
+            let members = job.inspect(job.others()?, deadline)?;
+            // Looked at after listing: a session registers before it starts
+            // its server, so if one of its processes is listed, this shows it.
+            if OVERLAPPED.load(Ordering::SeqCst) {
+                return Err("sessions overlapped, so lspcheck can't tell which server started each process".into());
+            }
+            Ok(members)
+        }
+
+        /// The server, if it is still running, and its living descendants. A
+        /// listing that fails is tried again a few times, though not after
+        /// `deadline`, since a process may refuse inspection as it exits.
+        pub fn descendants(&self, deadline: Instant) -> Result<Found, String> {
+            let mut tries = 1;
+            loop {
+                match self.members(deadline) {
+                    Ok(confirmed) => return Ok(Found { confirmed, unconfirmed: None }),
+                    Err(e) if tries == 5 || !self.stops_descendants() || Instant::now() >= deadline => return Err(e),
+                    Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                }
+                tries += 1;
+            }
+        }
+
+        /// Whether [`Group::stop`] can stop anything.
+        pub fn stops_descendants(&self) -> bool {
+            matches!(JOB.get(), Some(Ok(_))) && self.unattributable.is_none() && !OVERLAPPED.load(Ordering::SeqCst)
+        }
+
+        /// Begins ending the server and its descendants, each through a handle
+        /// to a process seen in the job; never the job, which lspcheck is in.
+        /// If lspcheck can't tell that they are this server's, it ends none.
+        /// Returns true if a dropped session should sweep again.
+        pub fn stop(&self, deadline: Instant, signalling: impl Fn()) -> bool {
+            let Some(Ok(job)) = JOB.get() else { return false };
+            if !self.stops_descendants() || Instant::now() >= deadline {
+                return false;
+            }
+            let Ok(pids) = job.others() else { return true };
+            let mut retry = false;
+            for pid in pids {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                // Request termination rights only for cleanup. One process
+                // refusing access mustn't protect the others from cleanup.
+                match job.member(pid, PROCESS_TERMINATE) {
+                    Ok(Some(member)) if !member.console_host => {
+                        if OVERLAPPED.load(Ordering::SeqCst) {
+                            return false;
+                        }
+                        signalling();
+                        member.terminate();
+                        retry = true;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) | Err(_) => retry = true,
+                }
+            }
+            retry
+        }
+
+        /// The session has stopped what it could.
+        pub fn close(&mut self) {
+            self.closed = true;
+        }
+    }
+
+    impl Drop for Group {
+        /// A session dropped before its cleanup: stops what it started, within
+        /// a second.
+        fn drop(&mut self) {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !self.closed && Instant::now() < deadline && self.stop(deadline, || {}) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    /// Nothing is adopted here.
+    pub fn reap_adopted() {}
+
+    /// No sentinel is started here.
+    pub fn run_sentinel() {}
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::windows::io::AsHandle;
+        use std::process::{Child, Command, Stdio};
+
+        // Run just this test in child mode. No shell, external command or
+        // console is required, and the child also exits if the test aborts.
+        const JOB_CHILD: &str = "LSPCHECK_TEST_JOB_CHILD";
+
+        fn sleeper() -> Child {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(JOB_CHILD, "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        }
+
+        fn wait_until_gone(child: &mut Child, deadline: Instant) {
+            while child.try_wait().unwrap().is_none() {
+                assert!(Instant::now() < deadline, "child {} didn't stop", child.id());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        #[test]
+        fn a_job_lists_and_stops_its_own_processes_and_no_others() {
+            if std::env::var_os(JOB_CHILD).is_some() {
+                std::thread::sleep(Duration::from_secs(90));
+                return;
+            }
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let job = Job::kill_on_close().unwrap();
+            let mut unrelated = sleeper();
+            let mut first = sleeper();
+            job.assign(first.as_handle()).unwrap();
+            let initial = job.others().unwrap();
+            let mut next = sleeper();
+            job.assign(next.as_handle()).unwrap();
+            first.kill().unwrap();
+            wait_until_gone(&mut first, deadline);
+            // Between listing and inspection, one process replaced another.
+            // Even though the original pid has exited, the job isn't empty.
+            assert!(job.inspect(initial, deadline).is_err());
+            assert!(job.member(first.id(), 0).unwrap().is_none());
+            assert!(job.member(unrelated.id(), 0).unwrap().is_none());
+            let members = job.inspect(job.others().unwrap(), deadline).unwrap();
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].pid, next.id() as i32);
+            assert_eq!(members[0].name, std::env::current_exe().unwrap().file_name().unwrap().to_str().unwrap());
+            job.member(next.id(), PROCESS_TERMINATE).unwrap().unwrap().terminate();
+            wait_until_gone(&mut next, deadline);
+            assert!(job.inspect(job.others().unwrap(), deadline).unwrap().is_empty());
+            assert!(unrelated.try_wait().unwrap().is_none());
+            unrelated.kill().unwrap();
+            wait_until_gone(&mut unrelated, deadline);
+        }
+
+        #[test]
+        fn only_windows_own_console_host_is_left_out() {
+            let root = Some(r"C:\WINDOWS");
+            assert!(is_console_host(r"C:\Windows\System32\conhost.exe", root));
+            assert!(!is_console_host(r"C:\tools\conhost.exe", root));
+            assert!(!is_console_host(r"C:\Windows\System32\cmd.exe", root));
+            assert!(!is_console_host(r"C:\Windows\System32\conhost.exe", None));
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 pub use other::*;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod other {
     use super::{Found, ProcInfo};
 

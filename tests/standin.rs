@@ -296,9 +296,6 @@ const MUTATION_CHECKS: [&str; 3] = ["M1", "M2", "M3"];
 /// Every check passes except those listed, which get the verdict given.
 fn passes_except(run: &Run, expected: &[(&str, &str)]) {
     for (id, verdict) in &run.verdicts {
-        if id == "L9" && !cfg!(unix) {
-            continue;
-        }
         let want = expected.iter().find(|(e, _)| e == id).map_or(unremarkable(id), |(_, v)| v);
         assert_eq!(verdict, want, "{id}\n{}", run.stdout);
     }
@@ -320,9 +317,6 @@ fn only_fails_unread_at_initialize(run: &Run, failing: &[&str]) {
 
 fn only_fails_unread_with(run: &Run, failing: &[&str], inconclusive: &[&str]) {
     for (id, verdict) in &run.verdicts {
-        if id == "L9" && !cfg!(unix) {
-            continue;
-        }
         let want = if failing.contains(&id.as_str()) {
             "fail"
         } else if inconclusive.contains(&id.as_str()) {
@@ -1042,7 +1036,6 @@ fn a_header_section_the_server_ends_its_stream_after_loses_no_output() {
 
 /// The server exits by itself, but a child it left behind is still writing
 /// a frame to the same stdout when lspcheck stops it.
-#[cfg(unix)]
 #[test]
 fn a_frame_cut_short_by_stopping_a_leftover_doesnt_fail_f1() {
     let r = fault("half-frame-in-leftover");
@@ -1197,7 +1190,7 @@ fn escaped_non_ascii_output_leaves_f2_not_exercised() {
     let r = fault("ascii-escape");
     expect(&r, "F2", "not-exercised");
     for (id, v) in &r.verdicts {
-        if id != "F2" && !(id == "L9" && !cfg!(unix)) {
+        if id != "F2" {
             assert_eq!(v, unremarkable(id), "{id}\n{}", r.stdout);
         }
     }
@@ -2211,9 +2204,7 @@ fn ignoring_exit_fails_l6_and_l7() {
     expect(&r, "L7", "fail");
     // It still exits when its input ends, so its cleanup was tested there.
     expect(&r, "L8", "pass");
-    if cfg!(unix) {
-        expect(&r, "L9", "pass");
-    }
+    expect(&r, "L9", "pass");
 }
 
 #[test]
@@ -2222,12 +2213,9 @@ fn ignoring_exit_and_the_end_of_input_leaves_l9_not_exercised() {
     // than passed.
     let r = run(&["--fault", "ignore-exit", "--fault", "ignore-eof"], &[]);
     expect(&r, "L8", "fail");
-    if cfg!(unix) {
-        expect(&r, "L9", "not-exercised");
-    }
+    expect(&r, "L9", "not-exercised");
 }
 
-#[cfg(unix)]
 #[test]
 fn an_orphaned_child_fails_l9() {
     let r = fault("orphan-child");
@@ -2501,13 +2489,7 @@ fn a_reply_to_initialized_read_after_the_first_cancel_leaves_c3_inconclusive() {
     let r = fault("initialized-reply-after-cancel");
     expect(&r, "C3", "error");
     expect(&r, "J3", "fail");
-    assert!(
-        r.verdicts
-            .iter()
-            .all(|(id, v)| v == unremarkable(id) || id == "C3" || id == "J3" || (id == "L9" && !cfg!(unix))),
-        "{}",
-        r.stdout
-    );
+    assert!(r.verdicts.iter().all(|(id, v)| v == unremarkable(id) || id == "C3" || id == "J3"), "{}", r.stdout);
     // A malformed answer to shutdown still carries shutdown's id.
     expect(&run(&["--fault", "shutdown-no-jsonrpc"], &["--only", "C3"]), "C3", "pass");
 }
@@ -3427,7 +3409,6 @@ fn the_profiles_command_is_used_when_none_follows_the_dashes() {
     only_fails(&r, &[]);
 }
 
-#[cfg(unix)]
 #[test]
 fn allowed_descendants_dont_fail_l9_but_are_named() {
     // A name not on the list still fails, as without a profile.
@@ -3435,7 +3416,8 @@ fn allowed_descendants_dont_fail_l9_but_are_named() {
     let r = with_profile(&["orphan-child"], &path);
     only_fails(&r, &["L9"]);
     // The name lspcheck reports for the leftover: the kernel's 15-byte command
-    // name on Linux, or an executable path from ps on macOS.
+    // name on Linux, an executable path from ps on macOS, or the executable's
+    // file name on Windows.
     let detail = r.report["results"].as_array().unwrap().iter().find(|c| c["id"] == "L9").unwrap()["detail"]
         .as_str()
         .unwrap()
@@ -3443,6 +3425,7 @@ fn allowed_descendants_dont_fail_l9_but_are_named() {
     let name = detail.split_once(" (").and_then(|(_, rest)| rest.split_once(')')).map(|(n, _)| n).unwrap();
     let basename = std::path::Path::new(name).file_name().unwrap().to_str().unwrap();
     assert!(basename.starts_with("lspcheck-stand"), "{detail}");
+    assert!(!cfg!(windows) || name == "lspcheck-standin.exe", "{detail}");
 
     let (path, _keep) = profile(&format!("[allow]\ndescendants = [{name:?}]\n"));
     let r = with_profile(&["orphan-child"], &path);

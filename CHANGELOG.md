@@ -14,6 +14,9 @@
   (or `workspace`) omits the `workspaceFolders` param. Empty paths, empty parts, and paths lspcheck sends in no
   scenario are usage errors, and the resulting capabilities are still validated against LSP 3.17 `ClientCapabilities`
   even when `[client.capabilities]` is omitted.
+- L9 now checks for leftover processes on Windows. It reports and stops descendants still running a second after
+  the server exits. To allow a helper, add its file name including the extension to `[allow].descendants`.
+  L9 reports `error` if lspcheck can't join or inspect the job object.
 
 ### Fixed
 
@@ -28,6 +31,7 @@
 - On Windows, stopping lspcheck partway (Ctrl-C, a cancelled CI job, or forced termination) now stops the server and
   its descendants, via a job object whose processes end with lspcheck. Before, a server that ignores the end of its
   input was left running. A scenario's temporary workspace (or one recreated by `replay`) still stays on Windows.
+- If the final cleanup scan fails, L9 keeps the names of processes still running at the last successful scan.
 
 ## 0.7.1 (2026-12-24)
 

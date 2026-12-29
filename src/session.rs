@@ -370,7 +370,7 @@ pub struct Finish {
     pub coverage: Coverage,
     /// Why the leftover search failed, if it did.
     pub scan_error: Option<String>,
-    /// Processes lspcheck couldn't stop.
+    /// Processes still running at the last successful cleanup scan.
     pub not_stopped: Vec<ProcInfo>,
     /// When and why lspcheck's inspection of framing became incomplete, if it did.
     pub limit: Option<(Duration, String)>,
@@ -466,8 +466,21 @@ enum Inbound {
     Closed,
 }
 
-/// Unregisters a session's processes even if it is dropped without `finish`.
+/// Unregisters a session and its processes even if it is dropped without
+/// `finish`.
 struct Registration(Vec<i32>);
+
+impl Registration {
+    fn new() -> Self {
+        process::session_started();
+        Self(Vec::new())
+    }
+
+    fn spawned(&mut self, pids: Vec<i32>) {
+        process::session_spawned(&pids);
+        self.0 = pids;
+    }
+}
 
 impl Drop for Registration {
     fn drop(&mut self) {
@@ -539,8 +552,13 @@ pub struct Session {
 }
 
 impl Session {
-    /// Starts the server with piped stdio in a process group of its own.
+    /// Starts the server with piped stdio, in a process group of its own on
+    /// Unix.
     pub async fn start(cmd: &ServerCommand, opts: Options) -> std::io::Result<Session> {
+        let mut registration = Registration::new();
+        #[cfg(windows)]
+        let mut group = Group::start();
+        #[cfg(not(windows))]
         let group = Group::start(opts.sentinel.as_deref(), opts.temporary.as_deref()).await?;
         let mut c = Command::new(&cmd.program);
         c.args(&cmd.args)
@@ -558,11 +576,13 @@ impl Session {
         c.process_group(group.as_ref().map_or(0, |g| g.pgid));
         let mut child = c.spawn()?;
         let pid = child.id().map_or(-1, |p| p as i32);
+        #[cfg(windows)]
+        group.hold_server(&child);
+        #[cfg(not(windows))]
         let group = group.unwrap_or_else(|| Group::led_by(pid));
         let mut own = group.own.clone();
         own.push(pid);
-        process::session_started(&own);
-        let registration = Registration(own);
+        registration.spawned(own);
         let start = Instant::now();
         let transcript: Transcript = Arc::default();
         let evidence: Arc<Mutex<Evidence>> = Arc::default();
@@ -1562,7 +1582,18 @@ impl Session {
         // gives the scan begun as the grace ends the time a `ps` run may take.
         let grace_ends = Instant::now() + grace;
         let search_ends = grace_ends + Duration::from_secs(5);
-        let found = match settle(|| scan(&self.group, search_ends), grace_ends).await {
+        // A missing job or a session whose processes can't be distinguished
+        // from another's won't be fixed by waiting out the grace period.
+        #[cfg(windows)]
+        let can_sweep = self.group.stops_descendants();
+        #[cfg(not(windows))]
+        let can_sweep = true;
+        let search = if can_sweep {
+            settle(|| scan(&self.group, search_ends), grace_ends).await
+        } else {
+            scan(&self.group, search_ends)
+        };
+        let found = match search {
             Ok(found) => found,
             Err(e) => {
                 scan_error = Some(e);
@@ -1578,20 +1609,18 @@ impl Session {
                 self.note(format!("still running after the server exited, found through its parent ({}): {p}", u.why));
             }
         }
-        // Stop what's left: the group by its id (safe while the sentinel holds
-        // it), and adopted processes, which are lspcheck's unreaped children
-        // and so can't have been replaced by another process. Stopping one can
-        // orphan its own children, which are then adopted too, so repeat for
-        // up to two seconds. A process outside the group, found only through
-        // its parent, isn't signalled by its id: once its parent is stopped it
-        // is adopted and stopped on Linux, and out of sight elsewhere.
+        // On Unix signal the group by id while the sentinel holds it. Also
+        // stop adopted processes, which are lspcheck's unreaped children and
+        // so can't have been replaced by another process. Stopping one can
+        // orphan its own children, which are then adopted too. A process
+        // found only through its parent isn't signalled by id. Once its
+        // parent is stopped it's adopted on Linux and out of sight elsewhere.
         //
         // With none found and the server gone by itself, nothing should hold
         // stdout, so let the stdout task see its end first: a stream the
         // server ended itself is then judged as such. Whatever holds it still,
         // which the scans missed, the signals below may stop, and from then
-        // on an end of the stream may be lspcheck's doing. Elsewhere the sweep
-        // sends no signal, so the end of the stream stays the server's.
+        // on an end of the stream may be lspcheck's doing.
         #[cfg(unix)]
         {
             if !killed && leftovers.is_empty() && unconfirmed.is_none() && scan_error.is_none() {
@@ -1600,44 +1629,36 @@ impl Session {
             self.signalling();
         }
         let deadline = Instant::now() + Duration::from_secs(2);
-        let me = std::process::id() as i32;
-        let mut not_stopped = Vec::new();
-        // The last scan's error, while no scan since has worked: a failed
-        // listing says nothing about what is left, so keep sweeping.
-        let mut sweep_error;
+        let mut sweep = Sweep::default();
         loop {
+            if !can_sweep {
+                break;
+            }
             #[cfg(unix)]
             self.group.signal(nix::sys::signal::Signal::SIGKILL);
-            let left = match scan(&self.group, deadline) {
-                Ok(left) => {
-                    sweep_error = None;
-                    left
-                }
-                Err(e) => {
-                    sweep_error = Some(e);
-                    if Instant::now() >= deadline {
-                        break;
+            #[cfg(windows)]
+            // Only a verified job member is stopped. Mark the stream just
+            // before that first attempt, in case the process holds stdout.
+            self.group.stop(deadline.into_std(), || self.signalling());
+            let empty = sweep.record(scan(&self.group, deadline));
+            if empty || Instant::now() >= deadline {
+                break;
+            }
+            #[cfg(unix)]
+            if sweep.error.is_none() {
+                // Only this scan can authorize a signal. An earlier one is
+                // evidence for the report, but its pids might have changed.
+                for p in sweep.remaining.iter().filter(|p| p.ppid == std::process::id() as i32) {
+                    if let Err(e) = process::kill_process(p) {
+                        self.note(e);
                     }
-                    sleep(Duration::from_millis(20)).await;
-                    continue;
-                }
-            };
-            if left.is_empty() {
-                break;
-            }
-            if Instant::now() >= deadline {
-                not_stopped = left.confirmed;
-                break;
-            }
-            for p in left.confirmed.iter().filter(|p| p.ppid == me) {
-                if let Err(e) = process::kill_process(p) {
-                    self.note(e);
                 }
             }
             sleep(Duration::from_millis(20)).await;
         }
+        let Sweep { remaining: not_stopped, error: sweep_error } = sweep;
         for p in &not_stopped {
-            self.note(format!("lspcheck couldn't stop {p}"));
+            self.note(format!("still running at the last cleanup scan: {p}"));
         }
         if let Some(e) = sweep_error {
             self.note(format!("lspcheck couldn't confirm that every process it started was stopped: {e}"));
@@ -1744,6 +1765,32 @@ impl Session {
             non_ascii: evidence.non_ascii,
             miscounted,
             unchecked,
+        }
+    }
+}
+
+/// A failed cleanup scan, including one that ran out of time, doesn't
+/// establish that previously observed processes have stopped.
+#[derive(Default)]
+struct Sweep {
+    remaining: Vec<ProcInfo>,
+    error: Option<String>,
+}
+
+impl Sweep {
+    /// Returns true only when this scan found nothing.
+    fn record(&mut self, scan: Result<Found, String>) -> bool {
+        match scan {
+            Ok(left) => {
+                let empty = left.is_empty();
+                self.remaining = left.confirmed;
+                self.error = None;
+                empty
+            }
+            Err(e) => {
+                self.error = Some(e);
+                false
+            }
         }
     }
 }
@@ -2055,6 +2102,19 @@ pub fn describe_status(status: ExitStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_cleanup_scan_keeps_the_last_observed_survivors() {
+        let helper = ProcInfo { pid: 42, ppid: 0, pgid: 0, name: "helper.exe".into() };
+        let mut sweep = Sweep::default();
+        assert!(!sweep.record(Ok(Found { confirmed: vec![helper.clone()], unconfirmed: None })));
+        assert!(!sweep.record(Err("deadline expired".into())));
+        assert_eq!(sweep.remaining, [helper]);
+        assert_eq!(sweep.error.as_deref(), Some("deadline expired"));
+        assert!(sweep.record(Ok(Found::default())));
+        assert!(sweep.remaining.is_empty());
+        assert!(sweep.error.is_none());
+    }
 
     #[cfg(unix)]
     #[tokio::test(flavor = "current_thread")]

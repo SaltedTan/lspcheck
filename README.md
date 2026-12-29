@@ -350,7 +350,8 @@ lspcheck --profile go.toml --timeout 30 -- gopls
   removed via `workspace.workspaceFolders` or `workspace`), lspcheck sends no `workspaceFolders` param (`rootUri`
   still names the workspace). The [design reference](docs/design.md#profiles-optional-toml) has the details.
 - **`[allow]`.** L9 doesn't fail for a leftover process whose name, as lspcheck reports it, is in `descendants`; the
-  `PASS` detail names what was allowed. (On Linux that name is the kernel's command name, at most 15 bytes.) A check in
+  `PASS` detail names what was allowed. On Linux use the kernel's command name (at most 15 bytes). On Windows use
+  the file name including the extension, such as `helper.exe`. ASCII letters match regardless of case. A check in
   `skip` reports `SKIP` with the reason given, and doesn't affect the exit status. The
   [design reference](docs/design.md#profiles-optional-toml) explains when skipped checks let a scenario be omitted.
 - **`[document]`.** K1 opens this file (at version 1, with the `language_id` given) instead of a plain-text document of
@@ -473,8 +474,15 @@ and macOS, together with every process descended from a member, so a descendant 
 found while its parent lives. On Linux lspcheck confirms that such a descendant is the server's by listing processes
 again, and also makes itself a child subreaper, so it finds the descendant after its parent has exited too. On macOS
 it can't confirm the link, since the parent's pid may have passed to another process, so the descendant makes L9
-`error` rather than fail it; once its parent has exited it can't be seen, and the L9 result says so. On Windows L9
-reports `N/E` for now.
+`error` rather than fail it; once its parent has exited it can't be seen, and the L9 result says so.
+
+On Windows, L9 looks for processes in the job object the server inherits from lspcheck. After a one-second grace
+period, lspcheck reports and stops any survivors, including helpers allowed by the profile. If it can't join or
+inspect the job, L9 reports `error`. Processes started on the server's behalf outside the job, for example by a
+Windows service, are outside the check's reach.
+
+On all three platforms, L9 names any processes still running at the last successful cleanup scan. If a later
+scan failed, the transcript records why lspcheck couldn't confirm they stopped.
 
 If lspcheck itself is stopped partway, by Ctrl-C, `SIGKILL` or forced termination, the server is stopped: on Linux and
 macOS its process group is killed and the scenario's temporary workspace is removed, and on Windows the server and its
