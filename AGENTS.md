@@ -23,6 +23,7 @@ lifecycle, and whether it leaves processes behind. Read the [README](README.md) 
 | `src/profile.rs` | `--profile`: reading and validating the TOML, the workspace files, and merging with the flags. |
 | `src/report.rs`, `src/transcript.rs` | Reports; JSON Lines transcripts. |
 | `src/compare.rs` | Offline comparison of saved JSON reports, coverage changes and exit status. |
+| `src/compare/inputs.rs` | Effective settings recorded in server reports and warnings when they differ. |
 | `src/bin/standin.rs` | `lspcheck-standin`, a correct test server with faults switched on one at a time. |
 | `examples/profiles/` | Example profiles for stock servers, each with a tiny project and a `[document]`. |
 | `ci/stock-servers/` | Expected verdicts of pinned stock servers, compared by `.github/workflows/stock-servers.yml`. |

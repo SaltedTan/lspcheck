@@ -341,7 +341,7 @@ fn main() {
     let _ = report::print_terminal(&mut std::io::stdout().lock(), &server, profile_path, &runs);
     let argv: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(path) = &cli.json {
-        let report = report::json_report(&argv, profile_path, &runs);
+        let report = report::json_report(&argv, profile_path, &runs, &cfg);
         let text = serde_json::to_string_pretty(&report).expect("report serializes");
         if let Err(e) = std::fs::write(path, text + "\n") {
             eprintln!("lspcheck: can't write {}: {e}", path.display());

@@ -1,6 +1,6 @@
 # How much can a baseline tell us?
 
-**Design proposal, 2026-12-29.** The [current comparison](regression-comparison.md) matches verdicts by
+The [comparison command](regression-comparison.md) matches verdicts by
 check ID. A change tells us what lspcheck observed. To attribute it to a server release we also need to
 know what else changed between runs.
 
@@ -16,8 +16,9 @@ know what else changed between runs.
   A pass followed by no evidence loses coverage and exits 2, even on the same binary.
 - **Profile policy.** On Linux, run the stand-in with `--fault orphan-child` and check L9. In the same
   profile file, change `[allow].descendants` from `["some-other-daemon"]` to `["lspcheck-standi"]`
-  (the default stand-in's Linux process name). L9 changes from `FAIL` to `PASS`. The current comparison
-  says `FIXED` without a warning. Both the profile path and the number of allowed names stayed the same.
+  (the default stand-in's Linux process name). L9 changes from `FAIL` to `PASS`. The comparison still
+  says `FIXED` and now warns you to check the allowlists. Both the profile path and the number of allowed
+  names stayed the same.
 
 ### Repeating the release checks
 
@@ -39,29 +40,21 @@ Those 38 reports gave 476 comparisons. The only changes were D4 on Ruff and D1 o
 JSON and Markdown agreed with the recorded verdicts. The comparisons share reports, so these counts
 cannot estimate how often a server will vary.
 
-## Proposed input checks
+## What the comparison can verify
 
-1. **Record effective settings.** Add an optional versioned `inputs` object to the server report.
-   Read [the merged configuration](../src/main.rs) after applying flags and defaults. Record timeouts,
-   frame and output limits, large document size and the active mutation settings that use numbers,
-   booleans or fixed names. Include operator order, request selection and resolved recovery settings.
-   Keep the existing version and mutation plan checks. Check selection and skips already appear in the rows.
-2. **Warn on differences.** Name the affected fields without their values. If only one report records
-   settings, or the formats differ, warn that the comparison cannot verify them. Two older reports keep
-   today's behaviour. Reject malformed records of a known format. Keep `--strict` and exit precedence
-   unchanged. A match only covers the settings recorded.
-3. **Keep private inputs private.** By default, leave out workspace contents, process names, arbitrary
-   settings, snippets and paths from the new object. For now, use the same trusted checkout for both
-   runs. If CI needs content checks, allow an explicit opt-in to separate digests of effective settings
-   and workspace contents. Even a digest can confirm a guess about a private value. Keep it out of
-   comparison output.
+The [settings recorded in each report](regression-comparison.md#run-settings) let the comparison
+detect differences in timeouts, limits and the mutation plan. A matching record leaves other possible
+causes open. Use the same trusted checkout for both runs and review changes to the profile and fixtures
+before accepting a new baseline.
 
-For that opt-in, normalise object keys and unordered sets such as allowed processes. Preserve ordered
-lists such as mutation operators. Include relative file names, bytes, empty directories and executable
-bits. Inspect each [populated workspace](../src/checks.rs) before the server starts, since a fixture
-can change between scenarios. Report inconsistent copies as such. A single digest of the TOML would
-miss both workspace changes and command-line overrides.
+### Possible future content checks
 
-Before shipping, test equivalent flag and profile values, a changed timeout, one-sided and legacy
-reports, malformed fields and private strings in excluded settings. Content checks should also catch
-the L9 substitution above and changes between workspace copies while ignoring a relocated checkout.
+Checking file contents would need an explicit opt-in. Even a digest can confirm a guess about a private
+value. Keep digests out of comparison output. A single digest of the TOML would miss workspace changes
+and command-line overrides.
+
+A content check would need to normalise object keys and unordered sets such as allowed processes while
+preserving ordered lists such as mutation operators. Include relative file names, bytes, empty directories
+and executable bits. Inspect each [populated workspace](../src/checks.rs) before the server starts,
+since a fixture can change between scenarios. Test the L9 substitution above and changes between
+workspace copies while ignoring a relocated checkout.

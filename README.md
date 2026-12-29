@@ -14,7 +14,7 @@ the server over stdio after `--`. For example, with basedpyright installed, try 
 
 ```console
 $ lspcheck --only L1,L2 -- basedpyright-langserver --stdio
-lspcheck 0.8.0 — basedpyright-langserver --stdio
+lspcheck 0.9.0 — basedpyright-langserver --stdio
   FAIL  L1  SHOULD  Before initialize, a request gets ServerNotInitialized (-32002) and a notification no reply
                      got result "[]" instead of ServerNotInitialized
   PASS  L2  MUST    initialize returns capabilities and an offered position encoding
@@ -39,7 +39,7 @@ distribution. On Linux or macOS:
 # The subshell stops at the first failure, such as a checksum mismatch, without closing your shell.
 (
   set -eu
-  v=0.8.0 target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, x86_64-apple-darwin,
+  v=0.9.0 target=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, x86_64-apple-darwin,
                                              # aarch64-apple-darwin
   base=https://github.com/SaltedTan/lspcheck/releases/download/v$v
   curl -fsSLO "$base/lspcheck-$v-$target.tar.gz" -O "$base/SHA256SUMS"
@@ -54,12 +54,12 @@ then extract it and put `lspcheck.exe` on your `PATH`.
 
 Each archive also carries build provenance from the release workflow, which the GitHub CLI can check. Run this where
 you downloaded the archive, substituting your platform's archive name:
-`gh attestation verify lspcheck-0.8.0-x86_64-unknown-linux-musl.tar.gz --repo SaltedTan/lspcheck`.
+`gh attestation verify lspcheck-0.9.0-x86_64-unknown-linux-musl.tar.gz --repo SaltedTan/lspcheck`.
 
 To build from source instead, with Rust 1.99 or later:
 
 ```sh
-cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.8.0
+cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.9.0
 ```
 
 ### In CI
@@ -72,7 +72,7 @@ versions, and the [changelog](CHANGELOG.md) says which. The exit status fails th
 ```yaml
 - name: Check the language server with lspcheck
   env:
-    LSPCHECK_VERSION: 0.8.0
+    LSPCHECK_VERSION: 0.9.0
     LSPCHECK_SHA256: <the archive's 64-character SHA-256 digest from SHA256SUMS>
   run: |
     name=lspcheck-$LSPCHECK_VERSION-x86_64-unknown-linux-musl
@@ -86,17 +86,21 @@ versions, and the [changelog](CHANGELOG.md) says which. The exit status fails th
 ### Compare with a baseline
 
 If your server has known failures, you can make CI catch new ones while you work through the backlog.
-Build the current source with `cargo build --locked` for this command. The v0.8.0 release can produce the
-reports but doesn't include `compare`.
+Use `lspcheck compare` with a reviewed baseline and a report from the new build.
 
 ```sh
-target/debug/lspcheck compare baseline.json current.json --json comparison.json --markdown summary.md
+lspcheck compare baseline.json current.json --json comparison.json --markdown summary.md
 ```
 
 Save both reports with `--json` using the same lspcheck binary, profile and check selection. Review the
 baseline before trusting it. The comparison reads the files offline and matches checks by ID. A new
 `MUST` failure fails the job even if another check was fixed. A repeated failure counts as known.
 Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
+
+Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing
+a change to the server. For example, a longer timeout may let a previously failing check pass.
+Warnings name the settings that changed and leave the exit status alone. Keep the profile and workspace
+files fixed because the comparison cannot verify their contents.
 
 Both output flags are optional. Use fresh paths for comparisons. The JSON file records every check's
 before and after verdicts. The Markdown summary lists changes and errors and counts known failures.
@@ -433,7 +437,7 @@ This run used basedpyright 1.40.2. Request counts and timings can vary between r
 
 ```console
 $ lspcheck -- basedpyright-langserver --stdio
-lspcheck 0.8.0 — basedpyright-langserver --stdio
+lspcheck 0.9.0 — basedpyright-langserver --stdio
   PASS  F1  MUST    Every byte on stdout belongs to a well-formed frame
   PASS  F2  MUST    Content-Length counts the body's bytes, not its characters
   PASS  F3  MUST    Input split across writes, down to single header bytes, is read
