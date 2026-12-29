@@ -29,7 +29,8 @@ v0.9.0 can [compare two saved reports](regression-comparison.md) for regressions
 and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
 v0.10.0 adds [portable baselines](portable-baselines.md) and records
 [failure causes](regression-comparison.md#failure-causes) for J2, J5 and K2 so a comparison can flag
-a new violation of a check that already failed.
+a new violation of a check that already failed. The [GitHub Actions example](../examples/ci/README.md)
+reads a portable baseline from the pull request's base commit.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
