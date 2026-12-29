@@ -65,20 +65,19 @@ cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.11.0
 ### In CI
 
 The [GitHub Actions example](examples/ci/README.md) compares a pull request with a reviewed portable
-baseline from its base commit. To check a server directly on x86-64 Linux, use the step below.
-Both examples pin v0.10.0. To compare K1 by method,
-[upgrade the baseline and workflow](examples/ci/README.md#upgrade-to-v0110).
+baseline from its base commit. If you use v0.10.0,
+[add a new baseline before upgrading the workflow](examples/ci/README.md#upgrade-to-v0110).
 
-Pin a version and its checksum, so the check only changes when you upgrade it. Checks are added and refined between
-versions, and the [changelog](CHANGELOG.md) says which. The exit status fails the job when a `MUST` check fails
+To check a server directly on x86-64 Linux, pin a version and its checksum as shown below. The
+[changelog](CHANGELOG.md) lists changes to the checks. The job fails when a `MUST` check fails
 (`--strict` also fails it on `SHOULD` and `POLICY` failures). `--json` and `--transcripts` keep the evidence, and
 `--junit` and `--markdown` feed CI test tabs and the GitHub step summary:
 
 ```yaml
 - name: Check the language server with lspcheck
   env:
-    LSPCHECK_VERSION: 0.10.0
-    LSPCHECK_SHA256: 2cb4fc996beaca5935d78bccac89f9314de904dba25e89f88d2871eb45a65edb
+    LSPCHECK_VERSION: 0.11.0
+    LSPCHECK_SHA256: 3765c3213872e400c0f564c0a50166cea32239d7ce654853160933acd23fffca
   run: |
     name=lspcheck-$LSPCHECK_VERSION-x86_64-unknown-linux-musl
     curl -fsSLO "https://github.com/SaltedTan/lspcheck/releases/download/v$LSPCHECK_VERSION/$name.tar.gz"

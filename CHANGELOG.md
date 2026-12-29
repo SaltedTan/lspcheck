@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Documentation
+
+- The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
+  now pin v0.11.0. The guide shows how to refresh a portable baseline and read K1 method changes.
+
 ## 0.11.0 (2026-12-29)
 
 A known K1 failure can no longer hide a new one on another advertised method. If hover already
