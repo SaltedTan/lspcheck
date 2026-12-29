@@ -25,6 +25,7 @@ understands.
 | [terraform-ls.toml](terraform-ls.toml) | `terraform-ls serve` | `terraform-ls` |
 | [lemminx.toml](lemminx.toml) | `lemminx` | `lemminx` (the native binary, such as `lemminx-linux-x86_64`, under that name) |
 | [taplo.toml](taplo.toml) | `taplo lsp stdio` | `taplo` (built with its `lsp` feature, as `taplo-cli` is) |
+| [virgil-lsp.toml](virgil-lsp.toml) | `virgil-lsp --stdio` | `virgil-lsp` from the [release archive](https://github.com/SaltedTan/virgil-language-server/releases), with its worker and `virgil/` directory beside the executable |
 
 Checked on 2026-11-10 with jedi-language-server 0.47.0, python-lsp-server 1.15.0, terraform-ls 0.39.1,
 lemminx 0.11 (native binary) and taplo 0.10.0. Verdicts were stable across repeated runs except for taplo:
@@ -36,7 +37,7 @@ lspcheck --profile examples/profiles/gopls.toml --only K1
 lspcheck --profile examples/profiles/gopls.toml -- ~/go/bin/gopls serve   # another binary
 ```
 
-The 11 profiles the stock-server matrix runs also have a `[mutation]` section for the experimental
+The 12 profiles the stock-server matrix runs also have a `[mutation]` section for the experimental
 [seeded source mutation](../../docs/source-mutations.md) scenario, which is used only with `--mutate` and changes
 nothing otherwise. Each spells out a lexicon for its language (comments, strings and their escapes, keywords and a few
 malformed fragments) and keeps the default operators. Where the server's recovery probes answer from the text alone,

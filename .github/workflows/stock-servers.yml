@@ -56,6 +56,8 @@ env:
   # lemminx's native binary is published with the vscode-xml extension.
   LEMMINX_VSCODE_XML_RELEASE: 0.29.3
   LEMMINX_SHA256: 1acc44e24201c1d2f5ccb4e43e7426ed0df6909207a81ff199810e2808104d89
+  VIRGIL_LSP_VERSION: 1.1.0
+  VIRGIL_LSP_SHA256: a01261e53473ae2534a8cc9bce36fd18705f8d8d278277a6e38088fa2e17c23b
 
 jobs:
   check:
@@ -63,7 +65,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        server: [gopls, rust-analyzer, lua-language-server, basedpyright, clangd, marksman, ruff, texlab, zls, terraform-ls, lemminx]
+        server: [gopls, rust-analyzer, lua-language-server, basedpyright, clangd, marksman, ruff, texlab, zls, terraform-ls, lemminx, virgil-lsp]
         # A mutation job is the default job's run plus the mutation scenario,
         # so the install steps serve both.
         mode: [default, mutation]
@@ -198,6 +200,17 @@ jobs:
           unzip -q "$RUNNER_TEMP/lemminx.zip" -d "$RUNNER_TEMP/lemminx"
           ln -s "$RUNNER_TEMP/lemminx/lemminx-linux-x86_64" "$RUNNER_TEMP/bin/lemminx"
           test -x "$RUNNER_TEMP/bin/lemminx"
+      - name: Install virgil-lsp
+        if: matrix.server == 'virgil-lsp'
+        run: |
+          name="virgil-lsp-$VIRGIL_LSP_VERSION-x86-64-linux"
+          curl -fsSL --retry 6 --retry-delay 20 -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/SaltedTan/virgil-language-server/releases/download/v$VIRGIL_LSP_VERSION/$name.tar.gz"
+          echo "$VIRGIL_LSP_SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum --check --strict
+          # The server finds its analysis worker and bundled library beside its executable.
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          ln -s "$RUNNER_TEMP/$name/virgil-lsp" "$RUNNER_TEMP/bin/virgil-lsp"
+          virgil-lsp --version
 
       - name: Run lspcheck
         env:
