@@ -22,7 +22,7 @@ pub fn write(path: &Path, events: &[Event]) -> std::io::Result<()> {
     write_events(std::fs::File::create(path)?, events)
 }
 
-/// Like [`write`], but refuses to replace an existing path.
+/// Like [`write()`], but refuses to replace an existing path.
 pub fn write_new(path: &Path, events: &[Event]) -> std::io::Result<()> {
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
     write_events(file, events)
