@@ -38,10 +38,19 @@ jobs:
               parts = re.split(r"^##[ \t]+(.+)$", text, flags=re.M)
               return [(title.strip().casefold(), body.strip()) for title, body in zip(parts[1::2], parts[2::2])]
 
-          template = Path(".github/pull_request_template.md").read_text()
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          pr = event["pull_request"]
+          body = pr["body"] or ""
+          # Dependabot generates its own update summary. Check the original
+          # author and repository, since anyone can name a branch dependabot/*.
+          author = pr["user"]
+          if (author["login"] == "dependabot[bot]" and author["type"] == "Bot"
+                  and pr["head"]["repo"]["id"] == event["repository"]["id"] and body.strip()):
+              raise SystemExit(0)
+
+          template = Path(".github/pull_request_template.md").read_text()
           required = [title for title, _ in sections(template)]
-          submitted = sections(event["pull_request"]["body"] or "")
+          submitted = sections(body)
           filled = [title for title, body in submitted if title in required and body]
           if not required or filled != required:
               raise SystemExit("Fill in each section of .github/pull_request_template.md in order. "
