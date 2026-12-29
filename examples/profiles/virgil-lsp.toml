@@ -1,0 +1,42 @@
+# virgil-lsp on a configured, one-file Virgil project.
+[server]
+command = ["virgil-lsp", "--stdio"]
+startup_timeout = "60s"
+request_timeout = "30s"
+
+[client.capabilities]
+# virgil-lsp requires versioned edits for rename.
+workspace.workspaceEdit.documentChanges = true
+
+[workspace.files]
+".virgil-lsp.json" = '{"version":1,"projects":[{"name":"hello","sources":["Main.v3"]}]}'
+"Main.v3" = """
+component Main {
+    def size(name: string) -> int {
+        return name.length;
+    }
+
+    def main() -> int {
+        return size("world");
+    }
+}
+"""
+
+[document]
+path = "Main.v3"
+language_id = "virgil"
+positions = ["2:9", "2:14", "7:16"]   # size, name, the call to size
+
+# Used only by the experimental --mutate. See docs/source-mutations.md.
+[mutation]
+fragments = ["0i", "0x", "0b2", "'ab'", "->", "=>", "def("]
+
+[mutation.lexicon]
+line_comments = ["//"]
+block_comments = [["/*", "*/"]]
+strings = [{ open = '"', close = '"', escape = '\' }, { open = "'", close = "'", escape = '\' }]
+keywords = ["component", "def", "var", "return", "class", "type", "case", "if", "else", "for", "new"]
+
+[mutation.recovery]
+# The project's only source is the seed. Its symbols, folds and diagnostics depend on that text alone.
+expect = "baseline"

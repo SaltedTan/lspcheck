@@ -224,3 +224,20 @@ their recorded values (`fail` in one run, `pass` in another), as in its default 
 passed. A mutation job took 1 to 4 minutes, at most about a minute longer than its server's default job; lemminx's was
 the longest (about 4 minutes, its `initialize` timeouts). These runs came before lemminx's profile removed
 `textDocument.moniker`, so its file then recorded `ERROR` for M1 to M3 and K1.
+
+## virgil-lsp 1.1.0 (2026-12-29)
+
+The twelfth server was measured separately on Linux x86_64 with lspcheck at ec5b7a3 and the
+[virgil-lsp profile](../examples/profiles/virgil-lsp.toml). The release archive supplies the analysis worker
+and the Virgil library. The profile configures a single source file and advertises versioned document edits
+so the three rename requests return edits. Without that capability the server refused all three.
+
+Three default runs and three 10-case runs with seed 20261115 agreed within each mode. The default runs passed
+37 checks and skipped M1 to M3. The mutation runs passed all 40 of those checks. In both modes J7 was `N/E`
+because the server sent no requests, and D5 was `N/E` because no position in the line-ending document had
+non-ASCII text before it on its line.
+
+With the same seed and `--mutation-cases 100 --only M1,M2,M3,D1,D2,D6,K1`, all seven checks passed. The server
+answered all 996 requests across 299 mutated or restored versions, including 84 errors with code -32803 and
+32 with code -32801. Document symbols, folding ranges and pushed diagnostics returned to their baseline in
+all 100 cases.

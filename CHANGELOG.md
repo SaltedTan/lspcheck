@@ -4,6 +4,8 @@
 
 ### Added
 
+- The [virgil-lsp profile](examples/profiles/virgil-lsp.toml) opens a one-file Virgil project and advertises
+  versioned edits for rename. The stock-server matrix checks the 1.1.0 Linux release with and without `--mutate`.
 - Profiles can now remove client capabilities with `[client].remove_capabilities`: for example, to omit a capability
   that makes a server stall or reject `initialize` (such as `textDocument.moniker` on lemminx 0.11), or to test a
   server without an optional client feature. Each entry is a dot-separated path removed from lspcheck's own

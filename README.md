@@ -384,6 +384,7 @@ The [example profile catalogue](examples/profiles/README.md) lists the available
 
 ```sh
 lspcheck --profile examples/profiles/gopls.toml --only K1
+lspcheck --profile examples/profiles/virgil-lsp.toml --mutate
 ```
 
 The report names the profile: in the terminal's first line, and as `"profile"` in the JSON report (`null` without

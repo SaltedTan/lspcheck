@@ -21,6 +21,7 @@ Unreleased: a profile's [`[client].remove_capabilities`](#profiles-optional-toml
 before `[client.capabilities]` is merged; and F1 is `ERROR`, not `FAIL`, on a frame cut short once lspcheck has closed
 a running server's stdin to stop it, not only once it has signalled it.
 [F1 and F2](#framing-and-output) also check JSON bodies beyond the decoder's nesting limit.
+The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -903,7 +904,8 @@ No network access at runtime.
 - Self-tests for the harness: partial frames, stderr floods, a server that stops reading stdin, a hung server, signals
   during spawn, cleanup after a crash.
 - The [stock-server CI matrix](../ci/stock-servers/README.md) documents its baseline contract and update procedure.
-  Additional coverage of the virgil-lsp release archive is still planned.
+  The [virgil-lsp profile](../examples/profiles/virgil-lsp.toml) exercises the packaged server and its analysis
+  worker on a configured project.
 - Platforms: Linux and macOS required in CI; Windows built and tested, descendant checks there best effort at first.
 
 ## Milestones
