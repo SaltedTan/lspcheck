@@ -139,12 +139,12 @@ the bug or establish that the previous one was fixed.
 | Check | What a code identifies |
 | --- | --- |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
-| J4 (development build) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
+| J4 (since v0.12.0) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
 | K1 (since v0.11.0) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
-| L5 (development build) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
-| R1 (development build) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
+| L5 (since v0.12.0) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
+| R1 (since v0.12.0) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
 
 For example, suppose a server returns the wrong error for malformed JSON but keeps serving requests.
 If it starts exiting instead, `compare --strict` reports the new cause and exits 1.
@@ -303,8 +303,8 @@ The [worked example](#worked-example) produces this document.
 ## Using it in CI
 
 The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
-the reviewed baseline from its base commit. To compare K1 by method,
-[upgrade the workflow and baseline to v0.11.0](../examples/ci/README.md#upgrade-to-v0110).
+the reviewed baseline from its base commit. To catch new causes of existing J4, L5 and R1 failures,
+[upgrade the workflow and baseline to v0.12.0](../examples/ci/README.md#upgrade-to-v0120).
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't

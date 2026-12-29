@@ -3,7 +3,7 @@
 [compare.yml](compare.yml) runs lspcheck v0.11.0 against a server built from the proposed merge.
 It reads a [portable baseline](../../docs/portable-baselines.md) from the pull request's base commit.
 Editing `baseline.json` in the pull request doesn't change what the job compares against.
-If you already run v0.10.0, follow the [upgrade steps](#upgrade-to-v0110).
+For J4, L5 and R1 failure causes, [upgrade to v0.12.0](#upgrade-to-v0120).
 
 The example uses a Rust binary named `server` that takes `--stdio`. For another server, change the build
 step and the command after `--` in both the workflow and the reference run below.
@@ -61,20 +61,26 @@ check, keep its permissions read-only and review changes to the workflow itself.
 Review baseline updates separately from the changes they accept. Never refresh the baseline in the
 pull request job.
 
-## Upgrade to v0.11.0
+## Upgrade to v0.12.0
 
-A v0.10.0 portable baseline cannot be used with v0.11.0. The workflow reads the file from the base
-commit, so use two pull requests to keep comparisons running during the upgrade.
+In v0.12.0, `lspcheck compare` exits 2 if you give it a v0.11.0 portable baseline. The workflow
+reads the file from the base commit, so use two pull requests to keep comparisons running during
+the upgrade.
 
-1. **Add the new baseline.** Follow [steps 1–4](#set-up-the-first-comparison) with v0.11.0.
-   Merge only the exported file into the target branch under a new name at the repository root,
-   such as `baseline-0.11.0.json`. Leave the existing baseline and workflow in place.
-2. **Switch the workflow.** Copy `LSPCHECK_VERSION` and `LSPCHECK_SHA256` from [compare.yml](compare.yml)
-   and set `LSPCHECK_BASELINE` to the new filename. Keep your build and server commands. Check the
-   comparison summary before removing the old baseline.
+1. **Add the new baseline.** On a trusted checkout of the reference commit, install v0.12.0 and
+   verify the Linux x86-64 archive against the [v0.12.0 checksums](https://github.com/SaltedTan/lspcheck/releases/download/v0.12.0/SHA256SUMS).
+   Confirm `lspcheck --version` prints `lspcheck 0.12.0`. Follow [steps 2–4](#set-up-the-first-comparison)
+   with that binary. Review the [failure causes](../../docs/regression-comparison.md#failure-causes),
+   including any J4, L5 and R1 failures. Save the exported file at the repository root under a new
+   name such as `baseline-0.12.0.json`. Merge only that file into the target branch. Leave the
+   existing baseline and workflow in place.
+2. **Switch the workflow.** Set `LSPCHECK_VERSION` to `0.12.0`, `LSPCHECK_SHA256` to the digest for
+   `lspcheck-0.12.0-x86_64-unknown-linux-musl.tar.gz` from the same checksums, and `LSPCHECK_BASELINE`
+   to the new filename. Keep your build and server commands. Check the comparison summary before
+   removing the old baseline.
 
 ## Upgrade to portable baselines
 
-If you use a full report with v0.9.0, you can follow the [same steps](#upgrade-to-v0110) to move
-directly to v0.11.0. Keep the full report private. Review the [failure causes](../../docs/regression-comparison.md#failure-causes)
-for J2, J5, K1 and K2 when accepting the new baseline.
+If you use a full report with v0.9.0, follow the [same steps](#upgrade-to-v0120) to move directly to
+v0.12.0. Keep the full report private. Review the [K1 method names](../../docs/regression-comparison.md#k1-method-coverage)
+before sharing the new baseline.
