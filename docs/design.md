@@ -27,9 +27,9 @@ The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with t
 Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
 v0.9.0 can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
 and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
-On the development branch, J2, J5 and K2 record [failure causes](regression-comparison.md#failure-causes)
-so a known failure can no longer hide a newly observed kind of violation of the same check.
-The development build can also export and compare [portable baselines](portable-baselines.md).
+v0.10.0 adds [portable baselines](portable-baselines.md) and records
+[failure causes](regression-comparison.md#failure-causes) for J2, J5 and K2 so a comparison can flag
+a new violation of a check that already failed.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose

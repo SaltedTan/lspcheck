@@ -125,7 +125,7 @@ cannot verify the seed text or lexicon. It ignores isolated reruns and message s
 
 Two `FAIL` verdicts can hide a change. Suppose the baseline server answered a request twice.
 The new server sends a reply for an ID the client never used. Both fail J2, but the second run
-shows a different violation. With reports from the development build, the comparison exits 1.
+shows a different violation. With reports from v0.10.0 or later, the comparison exits 1.
 
 ```console
 NEW FAILURE  J2   MUST    FAIL -> FAIL (new: unsent-id)
@@ -245,9 +245,9 @@ The [worked example](#worked-example) produces this document.
 ## Using it in CI
 
 The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
-the reviewed baseline from its base commit. It pins v0.9.0 and uses a full report. To use a
-[portable baseline](portable-baselines.md), build lspcheck from the current source for both runs and
-the comparison.
+the reviewed baseline from its base commit. If your workflow uses v0.9.0, follow the
+[upgrade guide](../examples/ci/README.md#upgrade-to-portable-baselines) before switching to a
+[portable baseline](portable-baselines.md).
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't

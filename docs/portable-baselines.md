@@ -4,14 +4,14 @@ A full [JSON report](design.md#report) can contain a server command, a profile p
 from a private workspace. Use `lspcheck baseline` to save just the evidence needed to compare runs.
 Keep the full report privately so you can investigate changes.
 
-Portable baselines require a [build from the current source](../CONTRIBUTING.md#run-your-first-check).
-The [CI example](../examples/ci/README.md) pins v0.9.0, which accepts full reports only.
+Portable baselines require lspcheck 0.10.0 or later. If CI still uses 0.9.0,
+[upgrade the baseline and workflow together](../examples/ci/README.md#upgrade-to-portable-baselines).
 
 ## Create and review a baseline
 
 Run the reference server with `--json reference.json`. Review the failures and check that the run
 covered the checks you want to enforce. Use the same lspcheck binary, profile and flags for the
-candidate. These commands assume the development build is on your `PATH`.
+candidate. These commands assume [lspcheck](../README.md#install) is on your `PATH`.
 
 ```sh
 lspcheck baseline reference.json --output baseline.json
