@@ -2,14 +2,29 @@
 
 ## Unreleased
 
+## 0.9.0 (2026-12-29)
+
+Run `lspcheck compare baseline.json current.json` to see which checks started failing, which were
+fixed and where coverage was lost. The command works offline and leaves both reports untouched.
+
+**Upgrading from 0.8.0** — You can compare two reports from the same older lspcheck version. To test a
+new server build with 0.9.0, rerun the reference server with 0.9.0 first. The two reports must use the
+same lspcheck version. Review changes to the profile and workspace before accepting a new baseline.
+
 ### Added
 
-- [`lspcheck compare`](docs/regression-comparison.md) compares two saved JSON reports by check ID.
+- [`lspcheck compare`](https://github.com/SaltedTan/lspcheck/blob/v0.9.0/docs/regression-comparison.md)
+  matches checks by ID.
   CI can now catch new failures and lost coverage while allowing known failures to remain.
   Use `compare --json` for per-check results and `compare --markdown` for a GitHub Actions step summary.
 - JSON reports record effective timeouts, limits and active mutation settings. Comparisons warn about
   differences without changing the exit status. When L9 changes with a descendant allowlist in both
   runs, check that the same process names were allowed.
+
+### Documentation
+
+- [Trace a failed L3 check](https://github.com/SaltedTan/lspcheck/blob/v0.9.0/docs/trace-l3.md)
+  through the transcript and replay it against a clean server.
 
 ## 0.8.0 (2026-12-29)
 

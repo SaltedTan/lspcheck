@@ -25,7 +25,7 @@ when closing stdin to stop the server may have cut a frame short.
 The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-lsp release archive in both modes.
 The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
 Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
-Unreleased builds can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
+v0.9.0 can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
 and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
