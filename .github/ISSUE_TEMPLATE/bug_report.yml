@@ -1,0 +1,47 @@
+name: Bug report
+description: Report an incorrect verdict, a crash or another problem with lspcheck.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. [Report vulnerabilities privately](https://github.com/SaltedTan/lspcheck/security/advisories/new).
+        Use a small example with invented data. Transcripts can include whole files, binary data and settings.
+        Remove credentials, personal paths and private code from anything you share.
+  - type: input
+    id: version
+    attributes:
+      label: lspcheck version
+      description: Paste the output of `lspcheck --version` or give the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Operating system and language server
+      description: Include the OS version and, if applicable, the server name and version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the command and any profile settings needed. For mutations, include the seed and case number.
+      placeholder: |
+        lspcheck --only L3 -- my-server --stdio
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened?
+      description: For a verdict, include the check ID, verdict and detail line. Share only a short, sanitised excerpt.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      description: If you think a verdict is wrong, explain why. A link to the relevant protocol rule helps.
+    validations:
+      required: true

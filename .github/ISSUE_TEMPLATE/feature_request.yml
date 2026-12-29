@@ -1,0 +1,28 @@
+name: Feature request
+description: Propose a new check, profile or improvement to lspcheck.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Keep examples public and free of private code, credentials and personal data.
+        [Report vulnerabilities privately](https://github.com/SaltedTan/lspcheck/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where lspcheck falls short and how you handle it today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: A sample command, profile or expected report can illustrate the change.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Examples for a new check
+      description: If applicable, link the protocol rule and describe a server behaviour that should pass and one that should fail.

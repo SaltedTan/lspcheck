@@ -1,0 +1,49 @@
+name: Pull request
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-description-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  description:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/pull_request_template.md
+          sparse-checkout-cone-mode: false
+      - name: Check the description against the template
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          def sections(text):
+              # Ignore template prompts. A code example is content, but any
+              # headings in it belong to the example.
+              text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+              fence = r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?(?:^ {0,3}\1[ \t\r]*$|\Z)"
+              text = re.sub(fence, "[code]", text, flags=re.M | re.S)
+              parts = re.split(r"^##[ \t]+(.+)$", text, flags=re.M)
+              return [(title.strip().casefold(), body.strip()) for title, body in zip(parts[1::2], parts[2::2])]
+
+          template = Path(".github/pull_request_template.md").read_text()
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          required = [title for title, _ in sections(template)]
+          submitted = sections(event["pull_request"]["body"] or "")
+          filled = [title for title, body in submitted if title in required and body]
+          if not required or filled != required:
+              raise SystemExit("Fill in each section of .github/pull_request_template.md in order. "
+                               "Edit the PR description to rerun this check.")
+          PY

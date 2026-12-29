@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/SaltedTan/lspcheck/security/advisories/new
+    about: Send a private report to the maintainers. Keep vulnerability details out of public issues.
