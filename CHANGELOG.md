@@ -2,18 +2,29 @@
 
 ## Unreleased
 
+## 0.12.0 (2026-12-29)
+
+A language server that returned the wrong error for malformed JSON might start exiting instead.
+Both runs fail R1. Now `lspcheck compare --strict` reports `server-exit` as a new failure and exits 1.
+
+**Upgrading from 0.11.0** — Rerun the reference server with 0.12.0 and export a fresh portable
+baseline. If CI reads the baseline from the base commit,
+[merge the new file before switching the workflow](https://github.com/SaltedTan/lspcheck/blob/v0.12.0/examples/ci/README.md#upgrade-to-v0120).
+You can still compare two full reports from the same older version.
+
 ### Added
 
-- `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes) in
-  three more checks. J4 distinguishes ordinary unknown requests from `$/` requests. L5 distinguishes
-  a wrong reply after shutdown from a missing reply. R1 can flag a server exit after malformed JSON
-  even if the server already returned the wrong error. A new J4 cause fails CI by default. Use
-  `--strict` to fail CI on new L5 and R1 causes too.
+- Full reports and portable baselines record [failure causes](https://github.com/SaltedTan/lspcheck/blob/v0.12.0/docs/regression-comparison.md#failure-causes)
+  for three more checks. J4 identifies whether an ordinary unknown request or a `$/` request
+  got a wrong reply or went unanswered. L5 makes the same distinction after shutdown.
+  R1 can record both a wrong reply to malformed JSON and a failure to serve the next request.
+- A new J4 cause fails CI by default. New L5 and R1 causes appear in the comparison and
+  fail CI with `--strict`. The checks themselves use the same verdict rules.
 
 ### Documentation
 
-- The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
-  now pin v0.11.0. The guide shows how to refresh a portable baseline and read K1 method changes.
+- The [GitHub Actions guide](https://github.com/SaltedTan/lspcheck/blob/v0.12.0/examples/ci/README.md)
+  shows how to upgrade a portable baseline in two pull requests and review K1 method changes.
 
 ## 0.11.0 (2026-12-29)
 

@@ -32,10 +32,10 @@ v0.10.0 adds [portable baselines](portable-baselines.md) and records
 a new violation of a check that already failed. The [GitHub Actions example](../examples/ci/README.md)
 reads a portable baseline from the pull request's base commit.
 v0.11.0 records K1 failures by method and compares
-[which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs. The CI example
-pins this release and shows how to [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0110).
-The development build records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1
-in full reports and portable baselines.
+[which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs.
+v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
+reports and portable baselines. The CI guide shows how to
+[upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
