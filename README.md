@@ -64,8 +64,8 @@ cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.10.0
 
 ### In CI
 
-For a complete pull request workflow with a reviewed baseline, see the
-[GitHub Actions example](examples/ci/README.md). To check a server directly, use the step below.
+The [GitHub Actions example](examples/ci/README.md) compares a pull request with a reviewed portable
+baseline from its base commit. To check a server directly on x86-64 Linux, use the step below.
 
 Pin a version and its checksum, so the check only changes when you upgrade it. Checks are added and refined between
 versions, and the [changelog](CHANGELOG.md) says which. The exit status fails the job when a `MUST` check fails
@@ -76,7 +76,7 @@ versions, and the [changelog](CHANGELOG.md) says which. The exit status fails th
 - name: Check the language server with lspcheck
   env:
     LSPCHECK_VERSION: 0.10.0
-    LSPCHECK_SHA256: <the archive's 64-character SHA-256 digest from SHA256SUMS>
+    LSPCHECK_SHA256: 2cb4fc996beaca5935d78bccac89f9314de904dba25e89f88d2871eb45a65edb
   run: |
     name=lspcheck-$LSPCHECK_VERSION-x86_64-unknown-linux-musl
     curl -fsSLO "https://github.com/SaltedTan/lspcheck/releases/download/v$LSPCHECK_VERSION/$name.tar.gz"

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Documentation
+
+- The [GitHub Actions example](examples/ci/README.md) now uses v0.10.0 and shows how to keep
+  full reports private by committing only a reviewed portable baseline.
+
 ## 0.10.0 (2026-12-29)
 
 Save a reviewed baseline without sharing the server command, profile path or diagnostics.

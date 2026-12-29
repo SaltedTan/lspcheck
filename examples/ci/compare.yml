@@ -10,8 +10,8 @@ permissions:
 
 # Land the reviewed file on the base branch before changing these together.
 env:
-  LSPCHECK_VERSION: "0.9.0"
-  LSPCHECK_SHA256: 876b1c2cf5198877d6bd120d09c59424dbd3481652b6c7f58f37fb345fc38023
+  LSPCHECK_VERSION: "0.10.0"
+  LSPCHECK_SHA256: 2cb4fc996beaca5935d78bccac89f9314de904dba25e89f88d2871eb45a65edb
   LSPCHECK_BASELINE: baseline.json
 
 jobs:
