@@ -98,6 +98,11 @@ baseline before trusting it. The comparison reads the files offline and matches 
 `MUST` failure fails the job even if another check was fixed. A repeated failure counts as known.
 Use `compare --strict` to include new `SHOULD` and `POLICY` failures too.
 
+Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing
+a change to the server. For example, a longer timeout may let a previously failing check pass.
+Warnings name the settings that changed and leave the exit status alone. Keep the profile and workspace
+files fixed because the comparison cannot verify their contents.
+
 Both output flags are optional. Use fresh paths for comparisons. The JSON file records every check's
 before and after verdicts. The Markdown summary lists changes and errors and counts known failures.
 See the [worked example and CI script](docs/regression-comparison.md) for how to publish a GitHub step

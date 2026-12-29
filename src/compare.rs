@@ -4,6 +4,8 @@
 //! Compare saved verdicts by check ID. Never look up a check in this
 //! binary's catalogue or include free-form report data in diagnostics.
 
+pub(crate) mod inputs;
+
 use crate::checks::{Basis, Verdict};
 use crate::report::SCHEMA;
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
@@ -16,7 +18,7 @@ use std::path::Path;
 // Serde accepts positional arrays for structs. Require an object, then
 // delegate to the derived reader so it catches duplicate fields and skips
 // unrelated values without buffering them or descending recursively.
-#[derive(PartialEq)]
+#[derive(PartialEq, Serialize)]
 struct Object<T>(T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
@@ -46,6 +48,7 @@ struct Report {
     server: Option<Vec<String>>,
     profile: Option<String>,
     host: Option<Object<Host>>,
+    inputs: Option<Object<inputs::Header>>,
     mutation: Option<Object<Mutation>>,
     results: Vec<Object<Row>>,
 }
@@ -93,7 +96,7 @@ fn valid_id(id: &str) -> bool {
 impl Report {
     fn parse(text: &str) -> Result<Self, String> {
         // Serde errors can quote arbitrary input, including server arguments.
-        let Object(report): Object<Self> = serde_json::from_str(text).map_err(|e| {
+        let Object(mut report): Object<Self> = serde_json::from_str(text).map_err(|e| {
             let problem = if e.is_data() { "invalid report field" } else { "invalid JSON" };
             format!("{problem} at line {}, column {}", e.line(), e.column())
         })?;
@@ -110,6 +113,9 @@ impl Report {
             && (m.cases == 0 || m.cases_run > m.cases)
         {
             return Err("invalid mutation case counts".into());
+        }
+        if let Some(Object(header)) = &mut report.inputs {
+            header.read(text, report.mutation.is_some())?;
         }
         Ok(report)
     }
@@ -202,14 +208,24 @@ enum Warning {
     Server,
     Profile,
     Host,
+    Inputs,
+    #[serde(rename = "l9-allowlist")]
+    Allowlist,
+    #[serde(untagged)]
+    Setting(&'static str),
 }
 
 impl Warning {
-    fn label(&self) -> &'static str {
+    fn label(&self) -> String {
         match self {
-            Self::Server => "server command differs",
-            Self::Profile => "profile differs",
-            Self::Host => "host differs",
+            Self::Server => "server command differs".into(),
+            Self::Profile => "profile differs".into(),
+            Self::Host => "host differs".into(),
+            Self::Inputs => {
+                "cannot compare run settings because a record is missing or uses an unsupported format".into()
+            }
+            Self::Allowlist => "L9 changed with an allowlist in use. Check allow.descendants in both profiles.".into(),
+            Self::Setting(field) => format!("{field} differs"),
         }
     }
 }
@@ -261,7 +277,7 @@ pub struct Comparison {
 }
 
 impl Comparison {
-    pub fn warnings(&self) -> impl Iterator<Item = &'static str> {
+    pub fn warnings(&self) -> impl Iterator<Item = String> + '_ {
         self.warnings.iter().map(Warning::label)
     }
 
@@ -351,6 +367,9 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     if baseline.host != current.host {
         warnings.push(Warning::Host);
     }
+
+    let l9_changed = old.get("L9").zip(new.get("L9")).is_some_and(|(a, b)| a.verdict != b.verdict);
+    inputs::warnings(baseline.inputs.as_ref(), current.inputs.as_ref(), l9_changed, &mut warnings);
 
     let mut incomplete_runs = Vec::new();
     for (side, report) in [("baseline", baseline), ("current", current)] {

@@ -3427,12 +3427,18 @@ fn allowed_descendants_dont_fail_l9_but_are_named() {
     assert!(basename.starts_with("lspcheck-stand"), "{detail}");
     assert!(!cfg!(windows) || name == "lspcheck-standin.exe", "{detail}");
 
-    let (path, _keep) = profile(&format!("[allow]\ndescendants = [{name:?}]\n"));
+    let before = r.report;
+    std::fs::write(&path, format!("[allow]\ndescendants = [{name:?}]\n")).unwrap();
     let r = with_profile(&["orphan-child"], &path);
     only_fails(&r, &[]);
     assert_eq!(r.status, 0, "{}", r.stdout);
     assert!(r.stdout.contains("allowed by the profile to outlive the server"), "{}", r.stdout);
     assert!(r.stdout.contains(&format!("({name})")), "{}", r.stdout);
+    // Both policies allow exactly one process. The name changed in place.
+    let (status, out, err) = compare_reports(&before, &r.report, &["--strict"]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert!(compare_row(&out, "FIXED").contains("L9"));
+    assert!(err.contains("allow.descendants") && !err.contains(name) && !err.contains("some-other-daemon"), "{err}");
 }
 
 #[test]
@@ -5923,4 +5929,104 @@ fn compare_refuses_to_overwrite_inputs_or_other_reports() {
     cmd.arg("compare").arg(&path).arg(&path).arg("--json").arg(&same).arg("--markdown").arg(&same);
     assert_eq!(output_with_watchdog(&mut cmd).status.code(), Some(2));
     assert!(!same.exists());
+}
+
+// --- compare inputs ---------------------------------------------------------
+
+/// Unlike run_command, leave the request timeout to the profile when no flag is given.
+fn l4_run(profile: &std::path::Path, extra: &[&str]) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("report.json");
+    let mut cmd = Command::new(LSPCHECK);
+    cmd.args(["--profile", profile.to_str().unwrap(), "--only", "L4"])
+        .args(extra)
+        .args(["--startup-timeout", "5", "--exit-timeout", "2", "--json"])
+        .arg(&report)
+        .arg("--")
+        .arg(STANDIN);
+    let out = output_with_watchdog(&mut cmd);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap()
+}
+
+#[test]
+fn compare_inputs_uses_the_effective_timeout_and_keeps_profile_values_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("profile.toml");
+    let write = |server: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                "{server}[client]\ninitialization_options = {{ arbitrary_setting = \"private-setting\" }}\n\
+                 [allow]\ndescendants = [\"private-daemon\"]\n"
+            ),
+        )
+        .unwrap();
+    };
+    write("");
+    let cli = l4_run(&path, &["--timeout", "5"]);
+    write("[server]\nrequest_timeout = \"5s\"\n");
+    let toml = l4_run(&path, &[]);
+    for report in [&cli, &toml] {
+        assert_eq!(report["inputs"]["format"], 1);
+        assert_eq!(report["inputs"]["request_timeout_ms"].as_u64(), Some(5000));
+        let inputs = report["inputs"].to_string();
+        for private in ["private-setting", "arbitrary_setting", "private-daemon"] {
+            assert!(!inputs.contains(private), "{private} leaked into {inputs}");
+        }
+    }
+    let (status, out, err) = compare_reports(&cli, &toml, &[]);
+    assert_eq!(status, 0, "{out}\n{err}");
+    assert!(err.trim().is_empty(), "{err}");
+
+    write("[server]\nrequest_timeout = \"6s\"\n");
+    let changed = l4_run(&path, &[]);
+    for extra in [&[][..], &["--strict"][..]] {
+        let (status, out, err) = compare_reports(&cli, &changed, extra);
+        assert_eq!(status, 0, "{out}\n{err}");
+        assert!(err.contains("request_timeout_ms"), "{err}");
+    }
+}
+
+#[test]
+fn compare_inputs_records_the_effective_mutation_plan_without_seed_data() {
+    let (r, _, _keep) = mutated(&[], &["--mutation-cases", "1", "--only", "F1"]);
+    assert_eq!(r.status, 0, "{}", r.stdout);
+    let inputs = &r.report["inputs"];
+    assert_eq!(inputs["format"], 1);
+    assert_eq!(inputs["request_timeout_ms"].as_u64(), Some(5000));
+    let mutation = &inputs["mutation"];
+    assert_eq!(mutation["steps"], 2);
+    assert_eq!(mutation["operators"], serde_json::json!(["unbalance-bracket"]));
+    assert_eq!(mutation["requests"], serde_json::json!(lspcheck::capabilities::methods()));
+    assert_eq!(mutation["settle_timeout_ms"].as_u64(), Some(5000));
+    assert_eq!(mutation["recovery_timeout_ms"].as_u64(), Some(10000));
+    let text = inputs.to_string();
+    let profile = mutation_profile();
+    for private in [profile.as_str(), "main.lua", "héllo", "greeting", "brackets, strings", "lexicon", "line_comments"]
+    {
+        assert!(!text.contains(private), "{private} leaked into {text}");
+    }
+}
+
+#[test]
+fn compare_inputs_warns_when_mutation_steps_change_in_place() {
+    // Push diagnostics are observed independently of the request sequence.
+    let probes = r#"["publishDiagnostics", "textDocument/foldingRange", "textDocument/documentSymbol"]"#;
+    let reordered = r#"["textDocument/foldingRange", "textDocument/documentSymbol", "publishDiagnostics"]"#;
+    let base = std::fs::read_to_string(mutation_profile()).unwrap();
+    let text = format!("{base}\n[mutation.recovery]\nprobes = {probes}\n");
+    let (path, _keep) = profile(&text);
+    let args = ["--mutation-cases", "1", "--only", "F1"];
+    let (before, _, _before_keep) = mutated_with(&path, &[], &args);
+    let text = text.replace("steps = 2", "steps = 1").replace(probes, reordered);
+    std::fs::write(&path, text).unwrap();
+    let (after, _, _after_keep) = mutated_with(&path, &[], &args);
+    assert_eq!((before.status, after.status), (0, 0));
+    assert_eq!(before.report["inputs"]["mutation"]["probes"], serde_json::from_str::<Value>(reordered).unwrap());
+    for extra in [&[][..], &["--strict"][..]] {
+        let (status, out, err) = compare_reports(&before.report, &after.report, extra);
+        assert_eq!(status, 0, "{out}\n{err}");
+        assert!(err.contains("mutation.steps") && !err.contains("probes"), "{err}");
+    }
 }

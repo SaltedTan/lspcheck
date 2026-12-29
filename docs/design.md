@@ -26,7 +26,7 @@ The [stock-server matrix](../ci/stock-servers/README.md) now tests the virgil-ls
 The [contributor guide](../CONTRIBUTING.md) shows how to exercise a check with the stand-in and report the evidence.
 Pull requests have an [integration check](#how-we-know-it-works) for the stock servers and release builds.
 Unreleased builds can [compare two saved reports](regression-comparison.md) for regressions and lost coverage
-and save the comparison as JSON or Markdown.
+and save the comparison as JSON or Markdown. Comparisons warn when recorded run settings differ.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -854,7 +854,9 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   comparisons. The terminal, [`--json` and `--markdown`](regression-comparison.md#saving-a-comparison)
   share one classification of every ID. The comparison JSON has its own schema. The server report schema
   and the stock-server matrix's exact comparison stay independent of this command.
-  See the [release measurements and proposal for detecting different run inputs](comparison-inputs.md).
+  [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
+  and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
+  [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
 - Terminal summary in catalogue order, with counts and a line per check.
 - `--json`: a versioned report; `json_report` and `SCHEMA` in [src/report.rs](../src/report.rs) define its fields and
   schema identifier.

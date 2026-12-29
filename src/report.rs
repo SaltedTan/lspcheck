@@ -135,7 +135,7 @@ pub fn print_terminal(
 }
 
 /// The JSON report. `profile` is the profile's path as given, if one was used.
-pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRun]) -> Value {
+pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRun], cfg: &checks::Config) -> Value {
     let results: Vec<Value> = ordered(runs)
         .into_iter()
         .map(|r| {
@@ -152,12 +152,14 @@ pub fn json_report(server: &[String], profile: Option<&Path>, runs: &[ScenarioRu
             })
         })
         .collect();
+    let mutation = mutation(runs);
     json!({
         "schema": SCHEMA,
         "lspcheck": env!("CARGO_PKG_VERSION"),
         "server": server,
         "profile": profile.map(|p| p.to_string_lossy()),
-        "mutation": mutation(runs),
+        "inputs": crate::compare::inputs::Inputs::record(cfg, mutation.is_some()),
+        "mutation": mutation,
         "host": {"os": std::env::consts::OS, "arch": std::env::consts::ARCH},
         "results": results,
     })

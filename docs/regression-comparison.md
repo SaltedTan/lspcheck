@@ -50,6 +50,39 @@ rerun the reference server with the new binary first. Development builds can sha
   which process may outlive the server can turn L9 from `FAIL` to `PASS` with no change to the server.
   For a release comparison, run both binaries against the same checkout of the profile and its fixtures.
 
+### Run settings
+
+A changed setting can explain a changed verdict. For example, if you see
+`warning: inputs.request_timeout_ms differs`, check the request timeout in both runs. Setting a timeout
+to `5s` in a profile and passing `--timeout 5` have the same effect and produce no warning.
+Warnings appear on stderr and in the comparison files. They never change the exit status, even with `--strict`.
+
+The optional `inputs` object in a server report has its own `format` number. Format 1 records the
+following settings after applying defaults, profile values and command-line overrides.
+
+| Field | Meaning |
+| --- | --- |
+| `startup_timeout_ms`, `request_timeout_ms`, `exit_timeout_ms` | Time limits in milliseconds |
+| `max_frame_bytes`, `max_output_bytes`, `large_document_mib` | Inspection limits and R3's document size |
+| `descendant_allowlist` | Whether the profile allows any named processes to outlive the server |
+| `mutation` | The settings below for a recorded mutation run, otherwise `null` |
+
+`inputs.mutation` includes `steps`, ordered `operators`, `max_document_bytes`, eligible `requests` in K1
+order, `requests_per_step`, `run_timeout_ms`, recovery `probes`, `settle_timeout_ms`, `recovery_timeout_ms`,
+`expect` and `no_errors`. Request probes retain their order. When selected, `publishDiagnostics` is
+recorded last because the runner observes those notifications independently. The server's advertised
+capabilities determine which requests can actually run.
+
+If neither report has settings, the comparison works as before. An absent or null `inputs` on one side
+only, or an unsupported format on either side, produces one warning that settings couldn't be compared.
+A malformed format or invalid format 1 record exits 2. The existing version and mutation plan requirements
+still apply.
+
+The record omits process names, paths, file contents, free-form client settings and mutation fragments.
+If L9 changes and both runs used an allowlist, check `[allow].descendants` in both profiles. The
+[allowlist example](comparison-inputs.md#three-ways-a-verdict-can-change) shows why this matters even
+when both lists have the same length.
+
 ### Mutation runs
 
 Mutation can affect [checks outside M1–M3](source-mutations.md#verdict-rules), so `compare` checks the
@@ -63,8 +96,8 @@ For example, with the [mutation fixture](../tests/fixtures/standin-mutation.toml
 `--only F1 --mutate --mutation-cases 1` and the stand-in's `exit-on-unbalanced` fault, F1 passes and
 `cases_run` is 1 even though the server exited during the first edit. Only `stopped` reveals the interruption.
 
-Pin the seed explicitly and keep the seed files and operator settings fixed. The reports omit those files'
-contents and settings. The comparison ignores isolated reruns and message samples.
+Pin the seed explicitly and keep the seed files, operator settings and lexicon fixed. The comparison
+cannot verify the seed text or lexicon. It ignores isolated reruns and message samples.
 
 ## Verdict rules
 
@@ -145,7 +178,9 @@ The [worked example](#worked-example) produces this document.
   An incomplete comparison can still have status 1 when a new `MUST` failure takes precedence.
 - `incomplete` is true for current errors, lost or removed checks or any entry in `incomplete_runs`.
   Each entry gives a `side` (`baseline` or `current`) and a `reason` (`no-verdicts` or `mutation-stopped`).
-- `warnings` lists the fields that differ among `server`, `profile` and `host`.
+- `warnings` lists changed fields by name, such as `server`, `profile`, `host` or `inputs.mutation.steps`.
+  The code `inputs` means the settings couldn't be compared. The code `l9-allowlist` means L9 changed
+  while both runs used an allowlist. It makes no claim about whether the allowed names changed.
 - `results` includes every ID in current order, then removed IDs in baseline order. An absent verdict
   is JSON `null`. Each `change` follows the [verdict rules](#verdict-rules) and is one of `regression`,
   `new-failure`, `fixed`, `known-failure`, `error`, `lost`, `removed`, `gained`, `added`, `changed` or `unchanged`.

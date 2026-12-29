@@ -7,6 +7,9 @@
 - [`lspcheck compare`](docs/regression-comparison.md) compares two saved JSON reports by check ID.
   CI can now catch new failures and lost coverage while allowing known failures to remain.
   Use `compare --json` for per-check results and `compare --markdown` for a GitHub Actions step summary.
+- JSON reports record effective timeouts, limits and active mutation settings. Comparisons warn about
+  differences without changing the exit status. When L9 changes with a descendant allowlist in both
+  runs, check that the same process names were allowed.
 
 ## 0.8.0 (2026-12-29)
 
