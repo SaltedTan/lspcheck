@@ -59,6 +59,7 @@ const FAULTS: &[(&str, &str)] = &[
     ("block-on-config", "on initialize, send a huge configuration request and stop reading"),
     ("no-pre-init-error", "answer requests before initialize normally"),
     ("pre-init-error-no-message", "answer a request before initialize with ServerNotInitialized and no message"),
+    ("big-pre-init-error", "answer a request before initialize with ServerNotInitialized and 2 MiB of error data"),
     ("ignore-pre-init-requests", "never answer requests before initialize"),
     ("reply-to-pre-init-notification", "answer a notification before initialize with an error whose id is null"),
     ("late-reply-to-pre-init-notification", "like reply-to-pre-init-notification, after the next request's answer"),
@@ -85,6 +86,10 @@ const FAULTS: &[(&str, &str)] = &[
     ("oversized-reply-to-id-zero", "answer the odd-id probe with id 0 with a frame over 2 MiB"),
     ("accepts-wrong-params", "answer a request with wrongly typed params with result null"),
     ("dies-on-wrong-params", "exit when a request arrives with wrongly typed params"),
+    ("silent-on-wrong-params", "ignore a request with wrongly typed params"),
+    ("dies-on-probe-after-wrong-params", "exit on the first probe after rejecting wrongly typed params"),
+    ("silent-on-probe-after-wrong-params", "ignore the first probe after rejecting wrongly typed params"),
+    ("hold-wrong-params-pipes", "on either wrong-params exit, leave a child holding stdin and stdout open"),
     ("wrong-params-other-code", "lawful: answer wrongly typed params with InternalError (-32603)"),
     ("wrong-params-null-error", "answer wrongly typed params with error null"),
     ("wrong-params-string-code", "answer wrongly typed params with a string error code"),
@@ -841,6 +846,7 @@ fn main() {
     let mut after_odd_input = false;
     // Whether the last odd input was a non-JSON body and no probe came since.
     let mut after_bad_json = false;
+    let mut after_wrong_params = false;
     // A large document just came, and the next probe not yet.
     let mut after_large = false;
     // The rest of a notification begun after the checks were done, written
@@ -2196,6 +2202,9 @@ fn main() {
             if fault("pre-init-error-no-message") {
                 reply["error"].as_object_mut().unwrap().remove("message");
             }
+            if fault("big-pre-init-error") {
+                reply["error"]["data"] = json!("x".repeat(2 * 1024 * 1024));
+            }
             let mut bytes = out.encode(&reply);
             if let Some(reply) = late_reply.take() {
                 bytes.extend(out.encode(&reply));
@@ -2279,7 +2288,10 @@ fn main() {
         }
         if wrong_param_types(&method, msg.get("params").unwrap_or(&Value::Null)) {
             if fault("dies-on-wrong-params") {
-                std::process::exit(2);
+                exit_on_wrong_params(fault("hold-wrong-params-pipes"));
+            }
+            if fault("silent-on-wrong-params") {
+                continue;
             }
             if fault("accepts-wrong-params") {
                 out.frame(&ok(&id, Value::Null));
@@ -2302,6 +2314,7 @@ fn main() {
             }
             out.frame(&reply);
             after_odd_input = true;
+            after_wrong_params = true;
             continue;
         }
         if std::mem::take(&mut dropped) && fault("big-frame-after-drop") {
@@ -2330,6 +2343,14 @@ fn main() {
                 std::process::exit(2);
             }
             if fault("silent-on-probe-after-bad-json") {
+                continue;
+            }
+        }
+        if method == "lspcheck/probe" && std::mem::take(&mut after_wrong_params) {
+            if fault("dies-on-probe-after-wrong-params") {
+                exit_on_wrong_params(fault("hold-wrong-params-pipes"));
+            }
+            if fault("silent-on-probe-after-wrong-params") {
                 continue;
             }
         }
@@ -3444,6 +3465,14 @@ fn half_frame_child() {
     out.flush().unwrap();
     eprintln!("ready");
     std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+fn exit_on_wrong_params(hold_pipes: bool) -> ! {
+    // The helper must outlive the server. It inherits both pipes after the
+    // request is read and exits when lspcheck closes stdin during cleanup.
+    let _helper = hold_pipes
+        .then(|| Command::new(std::env::current_exe().unwrap()).args(["--reply-after-input", "[]"]).spawn().unwrap());
+    std::process::exit(2);
 }
 
 fn reply_after_input(replies: &str) {

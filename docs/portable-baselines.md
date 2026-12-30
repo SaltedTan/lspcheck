@@ -44,7 +44,8 @@ accept the regression.
 
 Each row keeps the catalogue ID, basis and verdict. A failure on a check that records
 [cause codes](regression-comparison.md#failure-causes) also keeps a sorted list of distinct codes.
-Version 0.12.0 adds J4, L5 and R1 to J2, J5, K1 and K2. A reviewed duplicate reply looks like this.
+Version 0.12.0 adds J4, L5 and R1 to J2, J5, K1 and K2. The development build also requires
+codes for D6, L1 and R2 failures. A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}

@@ -138,13 +138,16 @@ the bug or establish that the previous one was fixed.
 
 | Check | What a code identifies |
 | --- | --- |
+| D6 (development build) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J4 (since v0.12.0) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
 | K1 (since v0.11.0) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
+| L1 (development build) | Before `initialize`, a request got a reply other than a well-formed `ServerNotInitialized` error (`wrong-response`) or went `unanswered`. A reply to the notification (`notification-reply`) can occur alone or alongside either request failure. |
 | L5 (since v0.12.0) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
 | R1 (since v0.12.0) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
+| R2 (development build) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
 
 For example, suppose a server returns the wrong error for malformed JSON but keeps serving requests.
 If it starts exiting instead, `compare --strict` reports the new cause and exits 1.
@@ -155,10 +158,12 @@ NEW FAILURE  R1   POLICY  FAIL -> FAIL (new: server-exit)
 ```
 
 R1 can record both a wrong response and a loss of service. Ignoring the malformed body and answering
-the next request is allowed. For J4, L5 and R1, a missing reply counts only if lspcheck delivered
-the request and could inspect the whole wait. R1 can also establish a server exit if the process
-exited before the follow-up request could be written. A new J4 cause fails CI by default. New L5 and
-R1 causes appear in the summary by default and affect the exit status with `--strict`.
+the next request is allowed. For J4, L1, L5, R1 and R2, a missing reply counts only if lspcheck
+delivered the request and could inspect the whole wait. R1 and R2 can also establish a server exit
+before the follow-up request could be written. A closed pipe alone does not establish an exit.
+
+A new cause on a `MUST` check such as D6 fails CI by default. New L1, L5, R1 and R2 causes appear
+in the summary by default and affect the exit status with `--strict`.
 
 When both verdicts are `FAIL`, any cause absent from the baseline counts as one **new failure** for
 that check. If every current cause was already present, the failure is **known**, even if some

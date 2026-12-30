@@ -1334,6 +1334,7 @@ fn a_non_utf8_charset_fails_f8() {
 fn answering_before_initialize_fails_l1() {
     let r = fault("no-pre-init-error");
     only_fails(&r, &["L1"]);
+    assert_eq!(result_row(&r, "L1")["causes"], serde_json::json!(["wrong-response"]));
     assert_eq!(r.status, 0, "L1 is a SHOULD check");
 }
 
@@ -1344,8 +1345,27 @@ fn an_error_before_initialize_without_a_message_fails_l1() {
     // the code. J5 fails the envelope too.
     let r = fault("pre-init-error-no-message");
     only_fails(&r, &["J5", "L1"]);
+    assert_eq!(result_row(&r, "L1")["causes"], serde_json::json!(["wrong-response"]));
     assert!(r.stdout.contains("an error whose message isn't a string"), "{}", r.stdout);
     assert!(r.stdout.contains("instead of ServerNotInitialized"), "{}", r.stdout);
+}
+
+#[test]
+fn l1_records_a_notification_reply_beside_each_proven_request_failure() {
+    for (fault, causes) in [
+        ("no-pre-init-error", &["notification-reply", "wrong-response"][..]),
+        ("ignore-pre-init-requests", &["notification-reply", "unanswered"]),
+        // Only the request's answer exceeds the limit. Skipping it leaves
+        // the observed notification reply as the sole established cause.
+        ("big-pre-init-error", &["notification-reply"]),
+    ] {
+        let r = run(
+            &["--fault", "reply-to-pre-init-notification", "--fault", fault],
+            &["--only", "L1", "--max-frame-mib", "1", "--timeout", "2"],
+        );
+        expect(&r, "L1", "fail");
+        assert_eq!(result_row(&r, "L1")["causes"], serde_json::json!(causes), "{fault}\n{}", r.stdout);
+    }
 }
 
 #[test]
@@ -1358,6 +1378,7 @@ fn output_skipped_after_a_missed_answer_doesnt_excuse_it() {
         &["--timeout", "2", "--max-frame-mib", "1", "--only", "L1"],
     );
     expect(&r, "L1", "fail");
+    assert_eq!(result_row(&r, "L1")["causes"], serde_json::json!(["unanswered"]));
 }
 
 #[test]
@@ -1646,8 +1667,10 @@ fn a_skipped_frame_before_exit_makes_r1_r2_r3_inconclusive() {
     for id in ["R1", "R2", "R3"] {
         let r = run(&["--fault", "big-reply-then-exit"], &["--only", id, "--max-frame-mib", "1"]);
         expect(&r, id, "error");
+        assert!(result_row(&r, id).get("causes").is_none());
         let r = run(&["--fault", "big-reply-then-exit"], &["--only", id]);
         expect(&r, id, "pass");
+        assert!(result_row(&r, id).get("causes").is_none());
     }
 }
 
@@ -1656,6 +1679,7 @@ fn accepting_wrongly_typed_params_fails_r2() {
     let r = fault("accepts-wrong-params");
     only_fails(&r, &["R2"]);
     expect(&r, "R2", "fail");
+    assert_eq!(result_row(&r, "R2")["causes"], serde_json::json!(["params:unexpected-result"]));
     assert!(r.stdout.contains("returned a result for parameters of the wrong types"), "{}", r.stdout);
 }
 
@@ -1672,6 +1696,7 @@ fn malformed_errors_fail_r2() {
         let r = run(&["--fault", name], &["--only", "R2,J5"]);
         only_fails(&r, &["R2", "J5"]);
         expect(&r, "R2", "fail");
+        assert_eq!(result_row(&r, "R2")["causes"], serde_json::json!(["params:malformed-response"]));
         expect(&r, "J5", "fail");
         assert_eq!(r.status, 1, "{name}\n{}", r.stdout);
         assert!(r.stdout.contains("returned a malformed response instead of an error"), "{name}\n{}", r.stdout);
@@ -1681,6 +1706,7 @@ fn malformed_errors_fail_r2() {
         let r = run(&args, &["--only", "R2,J5"]);
         only_fails(&r, &[]);
         expect(&r, "R2", "pass");
+        assert!(result_row(&r, "R2").get("causes").is_none());
         expect(&r, "J5", "pass");
         assert_eq!(r.status, 0, "{}", r.stdout);
     }
@@ -1691,7 +1717,33 @@ fn exiting_on_wrongly_typed_params_fails_r2() {
     let r = fault("dies-on-wrong-params");
     only_fails(&r, &["R2"]);
     expect(&r, "R2", "fail");
+    assert_eq!(result_row(&r, "R2")["causes"], serde_json::json!(["params:server-exit"]));
     assert!(r.stdout.contains("closed its stdout without responding"), "{}", r.stdout);
+}
+
+#[test]
+fn r2_distinguishes_silence_from_exit_and_names_the_request() {
+    for (fault, cause) in [
+        ("dies-on-probe-after-wrong-params", "probe:server-exit"),
+        ("silent-on-wrong-params", "params:unanswered"),
+        ("silent-on-probe-after-wrong-params", "probe:unanswered"),
+    ] {
+        let r = run(&["--fault", fault], &["--only", "R2", "--timeout", "2"]);
+        expect(&r, "R2", "fail");
+        assert_eq!(result_row(&r, "R2")["causes"], serde_json::json!([cause]), "{}", r.stdout);
+    }
+}
+
+#[test]
+fn r2_observes_an_exit_even_when_a_child_holds_the_pipes_open() {
+    for (fault, cause) in
+        [("dies-on-wrong-params", "params:server-exit"), ("dies-on-probe-after-wrong-params", "probe:server-exit")]
+    {
+        let r = run(&["--fault", fault, "--fault", "hold-wrong-params-pipes"], &["--only", "R2", "--timeout", "2"]);
+        expect(&r, "R2", "fail");
+        assert!(detail(&r, "R2").contains("no response within"), "{}", r.stdout);
+        assert_eq!(result_row(&r, "R2")["causes"], serde_json::json!([cause]), "{}", r.stdout);
+    }
 }
 
 #[test]
@@ -2134,6 +2186,7 @@ fn replying_to_a_notification_before_initialize_fails_l1() {
     for name in ["reply-to-pre-init-notification", "late-reply-to-pre-init-notification"] {
         let r = fault(name);
         only_fails(&r, &["L1"]);
+        assert_eq!(result_row(&r, "L1")["causes"], serde_json::json!(["notification-reply"]));
         assert!(r.stdout.contains("a notification sent before initialize got a reply"), "{name}\n{}", r.stdout);
     }
 }
@@ -2144,6 +2197,7 @@ fn a_skipped_reply_to_a_notification_before_initialize_makes_l1_inconclusive() {
     // notification went unanswered, though the request got its error.
     let r = run(&["--fault", "big-reply-to-pre-init-notification"], &["--only", "L1", "--max-frame-mib", "1"]);
     expect(&r, "L1", "error");
+    assert!(result_row(&r, "L1").get("causes").is_none());
     assert!(r.stdout.contains("the notification may have been answered unseen"), "{}", r.stdout);
     // Read whole, the same reply fails L1.
     let r = run(&["--fault", "big-reply-to-pre-init-notification"], &["--only", "L1"]);
@@ -2163,6 +2217,7 @@ fn a_frame_skipped_after_the_initialize_answer_leaves_l1_passing() {
         &["--profile", path.to_str().unwrap(), "--only", "L1", "--max-frame-mib", "1"],
     );
     expect(&r, "L1", "pass");
+    assert!(result_row(&r, "L1").get("causes").is_none());
 }
 
 #[test]
@@ -3060,6 +3115,7 @@ fn a_selection_range_outside_its_position_fails_d6() {
     // doesn't contain the position. Only D6 fails.
     let r = fault("selection-outside");
     only_fails(&r, &["D6"]);
+    assert_eq!(result_row(&r, "D6")["causes"], serde_json::json!(["position-outside"]));
     assert_eq!(r.status, 1, "D6 is a MUST check");
     assert!(r.stdout.contains("doesn't contain the position"), "{}", r.stdout);
 }
@@ -3080,6 +3136,7 @@ fn a_selection_range_request_cut_off_leaves_d6_an_error() {
     // be answered. D6 can't pass on half its evidence.
     let r = fault("exit-at-version-42");
     passes_except(&r, &[("D4", "error"), ("D5", "error"), ("D6", "error")]);
+    assert!(result_row(&r, "D6").get("causes").is_none());
     assert!(r.stdout.contains("textDocument/selectionRange was cut off"), "{}", r.stdout);
 }
 
@@ -3089,6 +3146,7 @@ fn a_short_selection_range_result_fails_d6() {
     // Only D6 fails.
     let r = fault("selection-short");
     only_fails(&r, &["D6"]);
+    assert_eq!(result_row(&r, "D6")["causes"], serde_json::json!(["entry-count"]));
     assert_eq!(r.status, 1, "D6 is a MUST check");
     assert!(r.stdout.contains("entries for"), "{}", r.stdout);
 }
@@ -3099,8 +3157,22 @@ fn a_selection_parent_inside_its_child_fails_d6() {
     // Only D6 fails.
     let r = fault("selection-parent-inside");
     only_fails(&r, &["D6"]);
+    assert_eq!(result_row(&r, "D6")["causes"], serde_json::json!(["parent-containment"]));
     assert_eq!(r.status, 1, "D6 is a MUST check");
     assert!(r.stdout.contains("doesn't contain"), "{}", r.stdout);
+}
+
+#[test]
+fn d6_reports_each_broken_rule_once() {
+    let r = run(
+        &["--fault", "selection-short", "--fault", "selection-outside", "--fault", "selection-parent-inside"],
+        &["--only", "D6"],
+    );
+    expect(&r, "D6", "fail");
+    assert_eq!(
+        result_row(&r, "D6")["causes"],
+        serde_json::json!(["entry-count", "parent-containment", "position-outside"])
+    );
 }
 
 #[test]
@@ -3115,6 +3187,7 @@ fn a_delayed_selection_reply_about_the_changed_text_passes_d6() {
     let r = run(&["--fault", "selection-from-changed-text", "--fault", "utf8-encoding"], &["--timeout", "2"]);
     assert!(r.server_stderr.contains("standin: answered the held selectionRange at version 42"), "{}", r.server_stderr);
     passes_except(&r, &[("K1", "error")]);
+    assert!(result_row(&r, "D6").get("causes").is_none());
     assert!(detail(&r, "D6").contains("selectionRange went unanswered"), "{}", detail(&r, "D6"));
 }
 
@@ -4471,7 +4544,25 @@ fn a_late_selection_reply_with_the_wrong_count_fails_d6() {
     assert!(d6.contains(" or later: 0 entries for 1 positions"), "{d6}");
     assert!(d6.contains("1 reply(s) that may describe a version older than the 64 whose texts"), "{d6}");
     assert!(d6.contains("; PASS in the documents scenario: "), "{d6}");
+    assert_eq!(result_row(&r, "D6")["causes"], serde_json::json!(["entry-count"]));
     assert!(detail(&r, "M2").starts_with("textDocument/selectionRange in case "), "{}", detail(&r, "M2"));
+}
+
+#[test]
+fn d6_keeps_a_mutation_cause_its_detail_leaves_out() {
+    // Every selection parent is inside its child, in both scenarios. The one
+    // reply with the wrong count comes 65 versions later in the mutation
+    // scenario, after more failures than the detail names, and the documents
+    // scenario's verdict wins the tie: only the causes show it.
+    let faults = ["late-wrong-count", "selection-parent-inside"];
+    let (r, _, _keep) = mutated(&faults, &["--mutation-cases", "40", "--timeout", "2", "--only", "D6"]);
+    assert!(r.server_stderr.contains("standin: answered the held selectionRange"), "{}", r.server_stderr);
+    expect(&r, "D6", "fail");
+    let d6 = detail(&r, "D6");
+    assert!(d6.starts_with("FAIL in the documents scenario: "), "{d6}");
+    assert!(d6.contains("; FAIL in the mutation scenario: "), "{d6}");
+    assert!(!d6.contains("entries for"), "{d6}");
+    assert_eq!(result_row(&r, "D6")["causes"], serde_json::json!(["entry-count", "parent-containment"]));
 }
 
 #[test]
@@ -5985,6 +6076,21 @@ fn compare_l5_catches_a_missing_reply_after_a_wrong_one() {
 #[test]
 fn compare_r1_catches_an_exit_after_a_wrong_response() {
     new_probe_failure("R1", "parse-error-wrong-code", "dies-on-bad-json", "server-exit", 0);
+}
+
+#[test]
+fn compare_r2_catches_an_exit_after_accepting_invalid_params() {
+    new_probe_failure("R2", "accepts-wrong-params", "dies-on-wrong-params", "params:server-exit", 0);
+}
+
+#[test]
+fn compare_l1_catches_a_new_reply_to_a_notification() {
+    new_probe_failure("L1", "no-pre-init-error", "reply-to-pre-init-notification", "notification-reply", 0);
+}
+
+#[test]
+fn compare_d6_catches_a_new_parent_containment_failure() {
+    new_probe_failure("D6", "selection-short", "selection-parent-inside", "parent-containment", 1);
 }
 
 fn new_probe_failure(id: &str, old: &str, new: &str, cause: &str, default_status: i32) {

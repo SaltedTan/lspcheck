@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
+  on three more checks. D6 identifies which selection range rule failed. L1 tracks replies to
+  pre-initialisation notifications separately from wrong or missing answers to requests.
+  R2 distinguishes an unexpected result, a malformed reply, silence and a server exit. It also
+  identifies whether the failure occurred on the invalid request or the follow-up probe.
+- A new D6 cause fails CI by default. New L1 and R2 causes appear in the comparison and fail CI
+  with `--strict`. The verdict rules are unchanged. Rerun the reference server and export a fresh
+  portable baseline to record the new codes.
+
 ### Documentation
 
 - The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
