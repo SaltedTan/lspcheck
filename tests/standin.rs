@@ -6169,6 +6169,7 @@ fn compare_k1_shows_changes_in_method_coverage_without_failing_the_job() {
             }
             let doc: Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
             assert_eq!(doc["incomplete"], false);
+            assert!(doc.get("require_k1_coverage").is_none());
             assert_eq!(doc["results"][0]["change"], "changed");
             assert_eq!(
                 doc["results"][0][format!("{direction}_methods")],
@@ -6176,6 +6177,45 @@ fn compare_k1_shows_changes_in_method_coverage_without_failing_the_job() {
             );
         }
     }
+}
+
+#[test]
+fn compare_can_require_k1_to_keep_judging_each_baseline_method() {
+    let (path, _keep) = capabilities_profile(SNIPPETS);
+    let args = ["--only", "K1", "--profile", path.to_str().unwrap()];
+    let with = run(&["--fault", "snippet-completion"], &args);
+    let without = run(&[], &args);
+    for r in [&with, &without] {
+        expect(r, "K1", "pass");
+    }
+    let compact = serde_json::from_str(&portable(&with.report).0).unwrap();
+    for reference in [&with.report, &compact] {
+        let dir = tempfile::tempdir().unwrap();
+        let json = dir.path().join("comparison.json");
+        let md = dir.path().join("summary.md");
+        let (status, out, err) = compare_reports(
+            reference,
+            &without.report,
+            &["--require-k1-coverage", "--json", json.to_str().unwrap(), "--markdown", md.to_str().unwrap()],
+        );
+        assert_eq!(status, 2, "{out}\n{err}");
+        assert!(out.contains("INCOMPLETE") && out.contains("PASS -> PASS"), "{out}\n{err}");
+        let summary = std::fs::read_to_string(md).unwrap();
+        assert!(summary.contains("**Exit 2**") && summary.contains("Coverage is incomplete"), "{summary}");
+        for text in [out, summary] {
+            assert!(text.contains("lost coverage: textDocument/completion"), "{text}");
+        }
+        let doc: Value = serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        assert_eq!(doc["require_k1_coverage"], true);
+        assert_eq!(doc["incomplete"], true);
+        assert_eq!(doc["incomplete_runs"], serde_json::json!([{"side":"current","reason":"lost-k1-methods"}]));
+        assert_eq!(doc["results"][0]["change"], "changed");
+        assert_eq!(doc["results"][0]["lost_methods"], serde_json::json!(["textDocument/completion"]));
+        assert_eq!(compare_reports(reference, &with.report, &["--require-k1-coverage"]).0, 0);
+    }
+    let flags = ["--require-k1-coverage", "--strict"];
+    assert_eq!(compare_reports(&without.report, &with.report, &flags).0, 0);
+    assert_eq!(compare_reports(&with.report, &without.report, &flags).0, 2);
 }
 
 #[test]

@@ -133,6 +133,11 @@ enum Cmd {
         /// Also fail on new SHOULD and POLICY failures.
         #[arg(long)]
         strict: bool,
+        /// Require K1 to recheck every baseline method. Both runs must
+        /// record at least one method. Unmet requirements make the
+        /// comparison incomplete.
+        #[arg(long)]
+        require_k1_coverage: bool,
         /// Save every check's before and after verdicts as JSON in a new file.
         #[arg(long, value_name = "PATH")]
         json: Option<PathBuf>,
@@ -178,11 +183,11 @@ fn run_baseline(reference: &Path, output: &Path) -> Result<(), String> {
 fn run_comparison(
     baseline: &Path,
     current: &Path,
-    strict: bool,
+    options: compare::Options,
     json: Option<&Path>,
     markdown: Option<&Path>,
 ) -> Result<i32, String> {
-    let comparison = compare::files(baseline, current, strict)?;
+    let comparison = compare::files_with_options(baseline, current, options)?;
     if json.is_some() && json == markdown {
         return Err("use different paths for --json and --markdown".into());
     }
@@ -222,8 +227,9 @@ fn main() {
         }
         return;
     }
-    if let Some(Cmd::Compare { baseline, current, strict, json, markdown }) = cli.command {
-        match run_comparison(&baseline, &current, strict, json.as_deref(), markdown.as_deref()) {
+    if let Some(Cmd::Compare { baseline, current, strict, require_k1_coverage, json, markdown }) = cli.command {
+        let options = compare::Options { strict, require_k1_coverage };
+        match run_comparison(&baseline, &current, options, json.as_deref(), markdown.as_deref()) {
             Ok(status) => std::process::exit(status),
             Err(e) => {
                 let _ = writeln!(std::io::stderr().lock(), "lspcheck compare: {e}");

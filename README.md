@@ -122,6 +122,10 @@ Since v0.11.0, K1 tracks failures by method. If an advertised completion request
 completion, the comparison shows the [change in method coverage](docs/regression-comparison.md#k1-method-coverage).
 A pass on the remaining methods alone cannot establish that completion was fixed.
 
+In the development build, add `--require-k1-coverage` to `compare` if CI should block a loss of
+method coverage. Both runs must record at least one K1 method, and the current run must cover
+every method in the baseline. By default, losing some methods while K1 still passes is advisory.
+
 Check the [warnings about run settings](docs/regression-comparison.md#run-settings) before attributing
 a change to the server. For example, a longer timeout may let a previously failing check pass.
 Warnings name the settings that changed and leave the exit status alone. Keep the profile and workspace

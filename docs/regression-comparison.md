@@ -200,6 +200,21 @@ CHANGED      K1   MUST    PASS -> PASS (lost coverage: textDocument/completion)
 1 changed
 ```
 
+To block this change in CI, use `--require-k1-coverage` (development build). Both runs must
+record at least one method, and K1 must judge every baseline method again. Gaining another
+method cannot make up for losing completion. A full report or a portable baseline works.
+
+```console
+$ lspcheck compare --require-k1-coverage baseline.json current.json
+INCOMPLETE  current run did not recheck every K1 method in the baseline
+CHANGED      K1   MUST    PASS -> PASS (lost coverage: textDocument/completion)
+1 changed
+```
+
+This example exits 2. The requirement also catches a missing K1 row, a skipped K1 check or an
+older report without method evidence. Use it alongside `--strict` to check both coverage and
+new failures of any basis. A new `MUST` failure still takes priority and exits 1.
+
 The `methods` array on K1 lists each method once, in sorted order. A method counts when the
 capabilities scenario judged at least one answer, including an error. Unsent and unanswered requests
 and replies excused because the server may have withdrawn a capability don't count. Check the original
@@ -252,8 +267,8 @@ Invalid or incompatible input exits 2 with a diagnostic and no verdict summary. 
 the command shows all findings, identifies any incomplete run and uses the first matching rule below.
 
 1. Exit **1** for a regression or new failure of a `MUST` check.
-2. Exit **2** for any current error, lost or removed check, incomplete mutation run, or a report on either
-   side with no `PASS` or `FAIL` at all.
+2. Exit **2** for any current error, lost or removed check, incomplete mutation run, unmet
+   [K1 coverage requirement](#k1-method-coverage), or a report on either side with no `PASS` or `FAIL` at all.
 3. With `--strict`, exit **1** for a regression or new failure of a `SHOULD` or `POLICY` check.
 4. Otherwise exit **0**. New `SHOULD` and `POLICY` failures still appear in the output.
 
@@ -297,7 +312,10 @@ The [worked example](#worked-example) produces this document.
 - `strict` records whether you passed `--strict`. `status` is the [comparison's exit status](#exit-status).
   An incomplete comparison can still have status 1 when a new `MUST` failure takes precedence.
 - `incomplete` is true for current errors, lost or removed checks or any entry in `incomplete_runs`.
-  Each entry gives a `side` (`baseline` or `current`) and a `reason` (`no-verdicts` or `mutation-stopped`).
+  Each entry gives a `side` (`baseline` or `current`) and a `reason`, such as `no-verdicts` or `mutation-stopped`.
+- With `--require-k1-coverage`, the comparison includes `"require_k1_coverage": true`. A missing or empty
+  method list gives `no-k1-methods` on the affected side. A nonempty current list missing a baseline
+  method gives `lost-k1-methods`. The check's `change` and the method lists still describe what happened.
 - `warnings` lists changed fields by name, such as `server`, `profile`, `host` or `inputs.mutation.steps`.
   The code `inputs` means the settings couldn't be compared. The code `causes` means a repeated
   failure has causes only in the current report. The code `l9-allowlist` means L9 changed

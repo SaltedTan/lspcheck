@@ -38,6 +38,7 @@ reports and portable baselines. The CI example pins this release and shows how t
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
 The development build adds causes for D6, L1 and R2 in both formats. Comparisons show the
 recorded causes when a check first fails and any additional causes when it fails again.
+CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -893,6 +894,9 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   withdrawals have been considered. It combines failures from the capabilities and mutation scenarios.
   Only the capabilities scenario supplies method coverage. The mutation scenario samples requests,
   so a later pass on the original document cannot confirm a fix for a failure during mutation.
+  With `--require-k1-coverage`, the comparator marks a run incomplete if it lacks a nonempty K1
+  method list or the current list omits a baseline method. It keeps the check's own verdict and
+  comparison result, including any new failure that takes precedence over incomplete coverage.
   K2 records the role and method of each message with a validation failure before limiting the examples
   shown in its detail. The comparator accepts only defined rule names, K1 methods from the probe table
   and K2 methods from the vendored model. It never compares or reproduces the free-form detail.

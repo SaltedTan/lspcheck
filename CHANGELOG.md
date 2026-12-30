@@ -7,6 +7,9 @@ are ready to rerun the reference server and export a new baseline with the next 
 
 ### Added
 
+- `lspcheck compare --require-k1-coverage` lets CI require K1 to recheck every method in the
+  baseline. Missing methods make the comparison incomplete even if K1 passes on the rest.
+  Both runs must record at least one method. The default and `--strict` behaviour are unchanged.
 - `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
   on three more checks. D6 identifies which selection range rule failed. L1 tracks replies to
   pre-initialisation notifications separately from wrong or missing answers to requests.
