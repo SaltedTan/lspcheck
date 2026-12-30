@@ -275,7 +275,12 @@ The [design](docs/design.md) explains the checks and the [stock-server matrix](c
 tests them against real servers.
 
 The examples above use [v0.12.0](https://github.com/SaltedTan/lspcheck/tree/v0.12.0).
-The [development build](CHANGELOG.md#unreleased) also supports
+In the [development build](CHANGELOG.md#unreleased), run `lspcheck` without arguments for
+examples. Add [`--brief`](docs/running-checks.md#reports-and-transcripts) to a server run
+to see failures, errors and totals. Pair it with `--json report.json` to save every result.
+If the server can't start, look for the cause above the check counts.
+
+The development build also supports
 [confirming repeat runs](docs/portable-baselines.md#confirm-repeat-runs),
 [requiring K1 method coverage](docs/regression-comparison.md#k1-method-coverage)
 and [shortening a failing mutation case](docs/running-checks.md#shorten-a-failure-in-the-development-build).

@@ -160,6 +160,11 @@ and leaves verdicts and exit status unchanged.
 
 ## Reports and transcripts
 
+**Development build.** Use `--brief` to see only the `FAIL` and `ERROR` rows in the terminal.
+For example, `lspcheck --brief --json report.json -- ./my-server --stdio` runs the full suite
+and saves every result. The counts still include skipped and unexercised checks. You can
+combine `--brief` with `--only` to narrow the selection or `--strict` to change the exit policy.
+
 `--json` writes a versioned machine-readable report, `--junit` a JUnit XML report for CI test tabs,
 and `--markdown` a summary table for a CI step summary. You can combine these flags when running checks.
 A server run overwrites its report files. A write failure prints a diagnostic and exits with status 2.
@@ -169,6 +174,10 @@ transcript references.
 
 **Keep transcripts private.** They can include complete files and settings. See
 [how to share evidence safely](../SECURITY.md#sharing-evidence-safely).
+
+If every attempt to start the server fails for the same reason, the development build prints
+that reason once. One missing executable can account for many `ERROR` results. Check the path
+and any interpreter the executable needs. A server that never started has no transcript.
 
 If a check says the scenario ended before reaching it, look for entries with `"dir":"err"` in
 the transcript. The server's stderr may explain why it stopped. For example, a launcher can

@@ -2847,6 +2847,99 @@ fn only_a_cross_cutting_check_still_runs_every_scenario() {
 }
 
 #[test]
+fn cli_no_args_and_help_show_how_to_run_a_server() {
+    let empty = output_with_watchdog(&mut Command::new(LSPCHECK));
+    assert_eq!(empty.status.code(), Some(2));
+    assert!(empty.stdout.is_empty());
+    let guidance = String::from_utf8(empty.stderr).unwrap();
+    for text in ["--only L1,L4 -- basedpyright-langserver --stdio", "--profile", "lspcheck list", "--help"] {
+        assert!(guidance.contains(text), "{text}: {guidance}");
+    }
+    let help = output_with_watchdog(Command::new(LSPCHECK).arg("--help"));
+    assert!(help.status.success() && help.stderr.is_empty());
+    let text = String::from_utf8(help.stdout).unwrap();
+    for part in ["--only L1,L4 --", "--brief", "--transcripts", "--timeout", "--mutate"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let bare = output_with_watchdog(Command::new(LSPCHECK).arg("my-server"));
+    assert_eq!(bare.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bare.stderr).contains("-- <SERVER> [ARGS]..."));
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_workspace_error_identifies_the_common_temporary_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing-tmp");
+    let out =
+        output_with_watchdog(Command::new(LSPCHECK).env("TMPDIR", &missing).args(["--only", "L1,L4", "--", STANDIN]));
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.matches("could not create a workspace").count(), 1, "{text}");
+    assert!(text.contains("missing-tmp") && text.contains("writable") && text.contains("2 errors"), "{text}");
+}
+
+#[test]
+fn cli_one_startup_problem_keeps_all_verdicts_and_the_os_error() {
+    let missing = "lspcheck-test-missing-language-server";
+    let full = run_command(&[], &[missing], None);
+    assert_eq!(full.status, 2);
+    assert_eq!(full.stdout.matches("  ERROR ").count(), 1, "{}", full.stdout);
+    assert_eq!(full.stdout.matches("could not start").count(), 1, "{}", full.stdout);
+    assert!(full.stdout.contains("PATH"), "{}", full.stdout);
+    assert!(full.stdout.contains("SKIP  M1"), "{}", full.stdout);
+    let reason = result_row(&full, "L4")["detail"].as_str().unwrap();
+    let (_, error) = reason.split_once(&format!("{missing}: ")).unwrap();
+    assert!(full.stdout.contains(error));
+    // A selection with only a cross-scenario result used to lose the OS error.
+    let one = run_command(&["--only", "F1"], &[missing], None);
+    assert_eq!(one.status, 2);
+    assert_eq!(one.verdicts.len(), 1);
+    expect(&one, "F1", "error");
+    assert_eq!(result_row(&one, "F1")["detail"], "no scenario could start the server");
+    assert!(one.stdout.contains(error) && one.stdout.contains("PATH"), "{}", one.stdout);
+    let skipped = run_command(&["--only", "M1"], &[missing], None);
+    assert_eq!(skipped.status, 0);
+    assert!(!skipped.stdout.contains("ERROR"), "{}", skipped.stdout);
+}
+
+#[test]
+fn cli_filtered_lifecycle_explains_a_refused_initialize() {
+    let r = run(&["--fault", "init-error"], &["--only", "L4,L6"]);
+    assert_eq!(r.status, 2);
+    assert_eq!(r.verdicts.len(), 2);
+    assert_eq!(r.stdout.matches("Required SDK is unavailable").count(), 1, "{}", r.stdout);
+    assert!(r.stdout.contains("lifecycle.jsonl"), "{}", r.stdout);
+    for id in ["L4", "L6"] {
+        expect(&r, id, "error");
+        assert_eq!(result_row(&r, id)["detail"], "the scenario ended before reaching this check");
+    }
+}
+
+#[test]
+fn cli_brief_preserves_reports_evidence_and_strict_status() {
+    let dir = tempfile::tempdir().unwrap();
+    let xml = dir.path().join("report.xml");
+    let md = dir.path().join("summary.md");
+    let transcripts = dir.path().join("trace");
+    let mut args = vec!["--only", "L3,L4,M1", "--junit", xml.to_str().unwrap(), "--markdown", md.to_str().unwrap()];
+    let server = [STANDIN, "--fault", "reinitialize"];
+    let full = run_command_in(&args, &server, None, transcripts.clone());
+    assert_eq!(full.status, 0, "{}", full.stdout);
+    let junit = std::fs::read(&xml).unwrap();
+    let markdown = std::fs::read(&md).unwrap();
+    args.extend(["--brief", "--strict"]);
+    let brief = run_command_in(&args, &server, None, transcripts);
+    assert_eq!(brief.status, 1, "{}", brief.stdout);
+    assert!(brief.stdout.contains("FAIL  L3") && brief.stdout.contains("after-initialize.jsonl"), "{}", brief.stdout);
+    assert!(!brief.stdout.contains("PASS  L4") && !brief.stdout.contains("SKIP  M1"));
+    assert_eq!(brief.stdout.lines().last(), full.stdout.lines().last());
+    assert_eq!(brief.report, full.report);
+    assert_eq!(std::fs::read(xml).unwrap(), junit);
+    assert_eq!(std::fs::read(md).unwrap(), markdown);
+}
+
+#[test]
 fn a_missing_server_is_an_error_not_a_failure() {
     let r = run_command(&[], &["/nonexistent/lspcheck-no-such-server"], None);
     assert_eq!(r.status, 2);

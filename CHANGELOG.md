@@ -9,6 +9,8 @@ Two full reports from the same older version can still be compared.
 
 ### Added
 
+- [`lspcheck --brief`](docs/running-checks.md#reports-and-transcripts) keeps failures, errors and
+  totals in the terminal. Saved reports, transcripts and exit status are unchanged.
 - `lspcheck --mutate --minimize` can shorten one reproduced M1 exit or K1 `MethodNotFound`
   failure. This experimental option uses at most 16 fresh sessions including isolation.
   Add `--transcripts DIR` to save the smaller case for replay after three confirmations.
@@ -44,6 +46,9 @@ Two full reports from the same older version can still be compared.
 
 ### Changed
 
+- Run `lspcheck` without arguments for examples or `lspcheck --help` for options grouped by task.
+  If every attempt to start a server fails for the same reason, the terminal explains it once.
+  A run such as `--only L4,L6` now shows why initialisation stopped before those checks.
 - When a check first fails, `lspcheck compare` now shows its recorded causes in the terminal,
   Markdown and JSON. For example, a J2 regression can tell you the server replied twice.
   A repeated failure still shows only additional causes. Exit codes are unchanged.

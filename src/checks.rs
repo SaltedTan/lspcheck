@@ -305,6 +305,10 @@ pub struct CheckResult {
     pub id: &'static str,
     pub verdict: Verdict,
     pub detail: String,
+    /// Only these errors can be grouped under a common startup diagnostic.
+    /// Independent errors, such as K2's validator failing to start, stay visible.
+    #[serde(skip)]
+    pub(crate) blocked_by_startup: bool,
     /// Distinct violations observed across scenarios, independent of how
     /// many examples fit in the detail. Empty for checks without codes.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -668,6 +672,15 @@ pub struct Observations {
     pub server_requests: Vec<ServerRequest>,
 }
 
+/// Context for the terminal, retained even if `--only` filters out the
+/// check that explains why a scenario couldn't run. Never a verdict.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StartupError {
+    Workspace(String),
+    Launch(std::io::ErrorKind, String),
+    Initialize(String),
+}
+
 /// One scenario's verdicts and observations.
 #[derive(Debug)]
 pub struct ScenarioRun {
@@ -675,6 +688,7 @@ pub struct ScenarioRun {
     pub results: Vec<CheckResult>,
     /// `None` when the server couldn't be started.
     pub observed: Option<Observations>,
+    pub(crate) startup_error: Option<StartupError>,
     /// Where its transcript was written, if it was.
     pub transcript: Option<PathBuf>,
     /// What the mutation scenario ran, when this is it.
@@ -974,6 +988,7 @@ pub async fn run(cfg: &Config, selected: &[String]) -> Result<Vec<ScenarioRun>, 
                     name: s.name,
                     results: s.checks.iter().map(|id| result(s.name, id, Verdict::Skip, why)).collect(),
                     observed: None,
+                    startup_error: None,
                     transcript: None,
                     mutation: None,
                 }),
@@ -1011,7 +1026,14 @@ pub async fn run(cfg: &Config, selected: &[String]) -> Result<Vec<ScenarioRun>, 
     .into_iter()
     .chain(judges("K2").then(|| judge_k2(&runs)))
     .collect();
-    runs.push(ScenarioRun { name: "all", results: cross, observed: None, transcript: None, mutation: None });
+    runs.push(ScenarioRun {
+        name: "all",
+        results: cross,
+        observed: None,
+        startup_error: None,
+        transcript: None,
+        mutation: None,
+    });
     for run in &mut runs {
         run.results.retain(|r| wants(r.id));
     }
@@ -1025,6 +1047,7 @@ pub async fn run(cfg: &Config, selected: &[String]) -> Result<Vec<ScenarioRun>, 
                 name: owner,
                 results: vec![result(owner, skip.id, Verdict::Skip, detail)],
                 observed: None,
+                startup_error: None,
                 transcript: None,
                 mutation: None,
             }),
@@ -1345,16 +1368,23 @@ async fn run_session(
     file: Option<&str>,
 ) -> (ScenarioRun, Option<String>, Vec<session::Event>) {
     let name = scenario.name;
-    let unstarted = |detail: String| ScenarioRun {
+    let unstarted = |detail: String, startup_error| ScenarioRun {
         name,
-        results: scenario.checks.iter().map(|id| result(name, id, Verdict::Error, detail.clone())).collect(),
+        results: scenario.checks.iter().map(|id| startup_blocked(name, id, detail.clone())).collect(),
         observed: None,
+        startup_error: Some(startup_error),
         transcript: None,
         mutation: None,
     };
     let workspace = match tempfile::Builder::new().prefix("lspcheck-").tempdir() {
         Ok(dir) => dir,
-        Err(e) => return (unstarted(format!("could not create a workspace: {e}")), None, Vec::new()),
+        Err(e) => {
+            let detail = format!("could not create a workspace: {e}");
+            // tempfile's detail includes a different random name per attempt.
+            // Keep it in reports, but identify the common parent in the terminal.
+            let message = format!("could not create a workspace in {:?}: {}", std::env::temp_dir(), e.kind());
+            return (unstarted(detail, StartupError::Workspace(message)), None, Vec::new());
+        }
     };
     let root = workspace.path().to_path_buf();
     // The URIs lspcheck builds should match the ones a server derives from
@@ -1362,7 +1392,8 @@ async fn run_session(
     // hold a short name such as RUNNER~1).
     let root = real_path(&root).unwrap_or(root);
     if let Err(e) = profile::populate(&root, &cfg.workspace) {
-        return (unstarted(format!("could not copy the profile's files into the workspace: {e}")), None, Vec::new());
+        let detail = format!("could not copy the profile's files into the workspace: {e}");
+        return (unstarted(detail.clone(), StartupError::Workspace(detail)), None, Vec::new());
     }
     let opts = Options {
         sentinel: cfg.sentinel.clone(),
@@ -1380,7 +1411,8 @@ async fn run_session(
     let session = match Session::start(&cmd, opts).await {
         Ok(s) => s,
         Err(e) => {
-            return (unstarted(format!("could not start {}: {e}", cfg.server.display())), None, Vec::new());
+            let detail = format!("could not start {}: {e}", cfg.server.display());
+            return (unstarted(detail, StartupError::Launch(e.kind(), e.to_string())), None, Vec::new());
         }
     };
     let mut ctx = Ctx {
@@ -1482,6 +1514,10 @@ async fn run_session(
         r.mutation_failure = name == MUTATION && verdict == Verdict::Fail;
         results.push(r);
     }
+    // If lifecycle stopped at initialize, J4, L4 and L6 get the generic
+    // fallback below. Keep the actual reason from L2 after settling it,
+    // before the cross-scenario judgement or check selection can replace it.
+    let stopped_at_init = matches!(results.as_slice(), [r] if r.id == "L2");
     for id in scenario.checks {
         if !results.iter().any(|r| r.id == *id) {
             results.push(result(name, id, Verdict::Error, "the scenario ended before reaching this check"));
@@ -1492,6 +1528,7 @@ async fn run_session(
     for r in &mut results {
         r.settle(&finish);
     }
+    let startup_error = stopped_at_init.then(|| StartupError::Initialize(results[0].detail.clone()));
     for t in mutation.iter_mut().flat_map(|m| m.troubles.iter_mut().chain(&mut m.recovered)) {
         t.settle(&finish);
     }
@@ -1521,6 +1558,7 @@ async fn run_session(
             name,
             results,
             observed: Some(observations(finish, j3_exercise, l2_encoding, l2_unseen)),
+            startup_error,
             transcript,
             mutation,
         },
@@ -1569,11 +1607,16 @@ fn observations(
     }
 }
 
+fn startup_blocked(scenario: &'static str, id: &str, detail: impl Into<String>) -> CheckResult {
+    CheckResult { blocked_by_startup: true, ..result(scenario, id, Verdict::Error, detail) }
+}
+
 fn result(scenario: &'static str, id: &str, verdict: Verdict, detail: impl Into<String>) -> CheckResult {
     CheckResult {
         id: info(id).id,
         verdict,
         detail: detail.into(),
+        blocked_by_startup: false,
         causes: BTreeSet::new(),
         pending_causes: Vec::new(),
         methods: BTreeSet::new(),
@@ -7859,7 +7902,7 @@ fn cross(id: &str, runs: &[ScenarioRun], failures: Vec<String>, pass_detail: &st
         return result("all", id, Verdict::Fail, failures.join("; "));
     }
     if observed(runs).next().is_none() {
-        return result("all", id, Verdict::Error, "no scenario could start the server");
+        return startup_blocked("all", id, "no scenario could start the server");
     }
     if uses_frames && let Some((name, (_, why))) = observed(runs).find_map(|(n, o)| o.limit.as_ref().map(|l| (n, l))) {
         return result("all", id, Verdict::Error, format!("inconclusive: in {name}, {why}"));
@@ -8112,12 +8155,11 @@ fn judge_j3(runs: &[ScenarioRun]) -> CheckResult {
         Some((Verdict::Pass, _)) => {}
         Some(_) => unreachable!("check_j3 returns a pass, failure or error"),
         None => {
-            return result(
-                "all",
-                "J3",
-                Verdict::Error,
-                "the json-rpc scenario didn't send its unknown notifications, so J3 wasn't exercised",
-            );
+            let detail = "the json-rpc scenario didn't send its unknown notifications, so J3 wasn't exercised";
+            if observed(runs).next().is_none() {
+                return startup_blocked("all", "J3", detail);
+            }
+            return result("all", "J3", Verdict::Error, detail);
         }
     }
     if let Some((name, why)) = incomplete {
@@ -10883,6 +10925,7 @@ while header := sys.stdin.buffer.readline():
         ScenarioRun {
             name,
             results: Vec::new(),
+            startup_error: None,
             observed: Some(Observations {
                 problems: Vec::new(),
                 cut_short: None,
@@ -11652,6 +11695,27 @@ while (message := read()) is not None:
     }
 
     #[test]
+    fn terminal_keeps_the_lifecycle_error_when_another_scenarios_failure_replaces_l2() {
+        let mut lifecycle = observed_run("lifecycle", Vec::new(), None);
+        lifecycle.startup_error = Some(StartupError::Initialize("SDK unavailable".into()));
+        lifecycle.results.push(result("lifecycle", "L2", Verdict::Error, "SDK unavailable"));
+        lifecycle.results.push(result("lifecycle", "L4", Verdict::Error, "not reached"));
+        let mut documents = observed_run("documents", Vec::new(), None);
+        documents.observed.as_mut().unwrap().l2_encoding = Some((Verdict::Fail, "unoffered encoding".into()));
+        let mut runs = [lifecycle, documents];
+        for settled in [false, true] {
+            if settled {
+                settle_l2(&mut runs);
+            }
+            let mut out = Vec::new();
+            crate::report::print_terminal(&mut out, "server", None, &runs, true).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert_eq!(text.matches("SDK unavailable").count(), 1, "{text}");
+            assert_eq!(text.contains("unoffered encoding"), settled, "{text}");
+        }
+    }
+
+    #[test]
     fn l2_cant_pass_when_a_first_initialize_may_have_been_answered_in_missed_output() {
         let with = |name: &'static str, unseen: Option<&str>| {
             let mut run = observed_run(name, Vec::new(), None);
@@ -11707,7 +11771,7 @@ while (message := read()) is not None:
     }
 
     fn scenario_run(name: &'static str, results: Vec<CheckResult>) -> ScenarioRun {
-        ScenarioRun { name, results, observed: None, transcript: None, mutation: None }
+        ScenarioRun { name, results, observed: None, startup_error: None, transcript: None, mutation: None }
     }
 
     #[test]

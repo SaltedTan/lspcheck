@@ -14,94 +14,117 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Checks that a language server speaks the Language Server Protocol correctly.
-///
-/// Example: lspcheck -- gopls
-///
-/// A command-line flag overrides the profile, which overrides the default.
+const QUICK_START: &str = "Check a language server over stdio. Put its command and arguments after `--`.
+
+Check startup and shutdown with basedpyright on your PATH
+  lspcheck --only L1,L4 -- basedpyright-langserver --stdio
+
+Run the example profile from the lspcheck repository
+  lspcheck --profile examples/profiles/basedpyright.toml";
+
 #[derive(Parser)]
-#[command(version, args_conflicts_with_subcommands = true)]
+#[command(
+    version,
+    about = QUICK_START,
+    override_usage = "lspcheck [OPTIONS] -- <SERVER> [ARGS]...
+       lspcheck --profile <PATH> [OPTIONS]
+       lspcheck <COMMAND>",
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
 
-    /// Write a JSON report here.
-    #[arg(long, value_name = "PATH")]
-    json: Option<PathBuf>,
-
-    /// Write a JUnit XML report here.
-    #[arg(long, value_name = "PATH")]
-    junit: Option<PathBuf>,
-
-    /// Write a Markdown summary here.
-    #[arg(long, value_name = "PATH")]
-    markdown: Option<PathBuf>,
-
-    /// Write each scenario's transcript as JSON Lines into this directory.
-    #[arg(long, value_name = "DIR")]
-    transcripts: Option<PathBuf>,
-
-    /// Exit with status 1 when any check fails, not only a MUST check.
-    #[arg(long)]
-    strict: bool,
-
-    /// Read a TOML profile: the server command, timeouts, workspace files,
-    /// client settings, what to allow, and the document K1 asks about.
-    #[arg(long, value_name = "PATH")]
-    profile: Option<PathBuf>,
-
-    /// Seconds to wait for responses other than initialize and R3's probe [default: 10, or the profile's request_timeout].
-    #[arg(long, value_name = "SECS")]
-    timeout: Option<u64>,
-
-    /// Seconds to wait for initialize and R3's probe after opening the large document [default: 30, or the profile's startup_timeout].
-    #[arg(long, value_name = "SECS")]
-    startup_timeout: Option<u64>,
-
-    /// Seconds to wait for the server to exit after exit [default: 5, or the profile's exit_timeout].
-    #[arg(long, value_name = "SECS")]
-    exit_timeout: Option<u64>,
-
-    /// Run only these checks (comma-separated ids, such as L4,L6).
-    #[arg(long, value_delimiter = ',', value_name = "IDS")]
-    only: Vec<String>,
-
-    /// The largest frame body to inspect, in MiB. A larger frame is skipped
-    /// and makes the scenario's failures inconclusive.
-    #[arg(long, default_value_t = 64, value_name = "MIB")]
-    max_frame_mib: usize,
-
-    /// MiB of text in the large document sent by R3 (must be greater than zero).
-    #[arg(long, default_value = "4", value_name = "MIB")]
-    large_document_mib: NonZeroUsize,
-
-    /// The most stdout to inspect per scenario, in MiB.
-    #[arg(long, default_value_t = 256, value_name = "MIB")]
-    max_output_mib: usize,
-
-    /// Run the experimental mutation scenario (M1 to M3): seeded edits of the
-    /// profile's `[mutation].files`, else its `[document]` (M1 to M3 are SKIP
-    /// with neither).
-    #[arg(long)]
-    mutate: bool,
-
-    /// Try to shorten one reproduced M1 or K1 mutation failure (experimental).
-    /// Use --transcripts to save the confirmed case for replay. Extra sessions
-    /// share the mutation deadline and never change verdicts.
-    #[arg(long, requires = "mutate")]
-    minimize: bool,
-
-    /// The mutation seed, instead of the profile's or a random one.
-    #[arg(long, value_name = "N", requires = "mutate")]
-    mutation_seed: Option<u64>,
-
-    /// How many mutation cases to run, instead of the profile's or 20.
-    #[arg(long, value_name = "N", requires = "mutate")]
-    mutation_cases: Option<u64>,
-
-    /// The server command and its arguments, after `--` (else the profile's command).
+    /// Server command and arguments after `--`. Defaults to the profile's server.command.
     #[arg(last = true, value_name = "SERVER")]
     server: Vec<OsString>,
+
+    /// Run only these comma-separated check IDs. Use `lspcheck list` to see them.
+    #[arg(long, value_delimiter = ',', value_name = "IDS", help_heading = "Run checks")]
+    only: Vec<String>,
+
+    /// Load a TOML profile for the server and workspace.
+    ///
+    /// Profiles can also set timeouts, client settings, allowances and the document for K1.
+    /// A command-line flag overrides the profile, which overrides the default.
+    #[arg(long, value_name = "PATH", help_heading = "Run checks")]
+    profile: Option<PathBuf>,
+
+    /// Exit 1 for a SHOULD or POLICY failure that would otherwise exit 0.
+    ///
+    /// A failed MUST takes precedence (exit 1), followed by an ERROR (exit 2).
+    #[arg(long, help_heading = "Run checks")]
+    strict: bool,
+
+    /// Show only FAIL and ERROR check rows plus overall counts in the terminal.
+    ///
+    /// Report files and transcripts are unchanged.
+    #[arg(long, help_heading = "Reports and transcripts")]
+    brief: bool,
+
+    /// Write a JSON report.
+    #[arg(long, value_name = "PATH", help_heading = "Reports and transcripts")]
+    json: Option<PathBuf>,
+
+    /// Write a JUnit XML report.
+    #[arg(long, value_name = "PATH", help_heading = "Reports and transcripts")]
+    junit: Option<PathBuf>,
+
+    /// Write a Markdown summary.
+    #[arg(long, value_name = "PATH", help_heading = "Reports and transcripts")]
+    markdown: Option<PathBuf>,
+
+    /// Save a JSON Lines transcript for each scenario in this directory.
+    #[arg(long, value_name = "DIR", help_heading = "Reports and transcripts")]
+    transcripts: Option<PathBuf>,
+
+    /// Seconds to wait for initialize and R3's large-document probe
+    /// [default: 30, or the profile's startup_timeout].
+    #[arg(long, value_name = "SECS", help_heading = "Timeouts")]
+    startup_timeout: Option<u64>,
+
+    /// Seconds to wait for other responses [default: 10, or the profile's request_timeout].
+    #[arg(long, value_name = "SECS", help_heading = "Timeouts")]
+    timeout: Option<u64>,
+
+    /// Seconds to wait for the server to stop after exit [default: 5, or the profile's exit_timeout].
+    #[arg(long, value_name = "SECS", help_heading = "Timeouts")]
+    exit_timeout: Option<u64>,
+
+    /// Maximum frame body to inspect in MiB.
+    ///
+    /// Larger frames are skipped. A check that needs the missing evidence reports ERROR.
+    #[arg(long, default_value_t = 64, value_name = "MIB", help_heading = "Size limits")]
+    max_frame_mib: usize,
+
+    /// Maximum stdout to inspect per scenario in MiB.
+    #[arg(long, default_value_t = 256, value_name = "MIB", help_heading = "Size limits")]
+    max_output_mib: usize,
+
+    /// MiB of text in the large document sent by R3 (must be greater than zero).
+    #[arg(long, default_value = "4", value_name = "MIB", help_heading = "Size limits")]
+    large_document_mib: NonZeroUsize,
+
+    /// Run M1 to M3 with seeded edits to the profile's files.
+    ///
+    /// Uses `[mutation].files` or, if absent, `[document]`. Without either, M1 to M3 are SKIP.
+    #[arg(long, help_heading = "Mutation (experimental)")]
+    mutate: bool,
+
+    /// Set the mutation seed instead of using the profile's or a random one. Requires --mutate.
+    #[arg(long, value_name = "N", requires = "mutate", help_heading = "Mutation (experimental)")]
+    mutation_seed: Option<u64>,
+
+    /// Set the case count instead of using the profile's or 20. Requires --mutate.
+    #[arg(long, value_name = "N", requires = "mutate", help_heading = "Mutation (experimental)")]
+    mutation_cases: Option<u64>,
+
+    /// Try to shorten one reproduced M1 or K1 mutation failure. Requires --mutate.
+    ///
+    /// Use --transcripts to save the confirmed case for replay. Extra sessions
+    /// share the mutation deadline and never change verdicts.
+    #[arg(long, requires = "mutate", help_heading = "Mutation (experimental)")]
+    minimize: bool,
 }
 
 #[derive(Subcommand)]
@@ -221,8 +244,13 @@ fn run_comparison(
 }
 
 fn main() {
-    if std::env::args_os().nth(1).is_some_and(|a| a == SENTINEL_ARG) {
-        return process::run_sentinel();
+    match std::env::args_os().nth(1) {
+        Some(arg) if arg == SENTINEL_ARG => return process::run_sentinel(),
+        None => {
+            eprintln!("{QUICK_START}\n\nUse `lspcheck list` for check IDs or `lspcheck --help` for all options.");
+            std::process::exit(2);
+        }
+        Some(_) => {}
     }
     let cli = Cli::parse();
     if let Some(Cmd::List) = cli.command {
@@ -384,7 +412,7 @@ fn main() {
     };
     let server = cfg.server.display();
     let profile_path = cli.profile.as_deref();
-    let _ = report::print_terminal(&mut std::io::stdout().lock(), &server, profile_path, &runs);
+    let _ = report::print_terminal(&mut std::io::stdout().lock(), &server, profile_path, &runs, cli.brief);
     let argv: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(path) = &cli.json {
         let report = report::json_report(&argv, profile_path, &runs, &cfg);
