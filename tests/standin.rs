@@ -2953,11 +2953,17 @@ fn d4_records_which_request_went_unanswered_or_lost_the_server() {
         // server was lost, so the cause doesn't depend on which came first.
         (&["--fault", "exit-on-close"], "closed:server-lost"),
         // The request is written and its wait runs out, but the exit is seen.
-        (&["--fault", "exit-on-close", "--fault", "hold-wrong-params-pipes"], "closed:server-lost"),
+        (&["--fault", "exit-on-close-holding-pipes"], "closed:server-lost"),
+        (&["--fault", "no-open-close", "--fault", "exit-on-unopened"], "disk:server-lost"),
+        (&["--fault", "exit-on-missing"], "missing:server-lost"),
+        (&["--fault", "exit-on-probe"], "plain:server-lost"),
     ] {
         let r = run(faults, &["--only", "D4", "--timeout", "2"]);
         expect(&r, "D4", "fail");
         assert_eq!(result_row(&r, "D4")["causes"], serde_json::json!([cause]), "{faults:?}\n{}", r.stdout);
+        if faults.contains(&"exit-on-close-holding-pipes") {
+            assert!(detail(&r, "D4").contains("the server exited with status 5"), "{}", r.stdout);
+        }
     }
 }
 
@@ -2967,6 +2973,8 @@ fn d4_records_no_cause_unless_it_fails() {
         ("unopened-error", "pass"),
         ("closed-from-disk", "pass"),
         ("stop-at-crlf", "error"),
+        // A frame could have held the answer to D4's plain request.
+        ("inflated-on-first-probe", "error"),
         ("init-error", "error"),
         ("no-capabilities", "skip"),
     ] {
