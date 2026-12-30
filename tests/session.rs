@@ -274,6 +274,7 @@ async fn requests_the_server_makes_at_startup_are_answered_before_shutdown() {
         skip: Vec::new(),
         document: None,
         mutation: None,
+        minimize: false,
     };
     let runs = checks::run(&cfg, &["L4".into(), "L5".into()]).await.unwrap();
     let results: Vec<_> = runs.iter().flat_map(|r| &r.results).collect();

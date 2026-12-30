@@ -14,6 +14,8 @@
 //! plan, byte for byte, under the same format. Changing any of them changes
 //! what a seed means, so the format number goes up with it.
 
+pub(crate) mod reduce;
+
 use crate::text::{self, ContentChange, Encoding, Position, Range};
 
 /// The mutation format: the generator, its draw order and the operators.

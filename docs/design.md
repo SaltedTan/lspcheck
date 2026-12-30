@@ -3,9 +3,8 @@
 Drafted 2026-11-04. Licence: Apache-2.0. Language: Rust.
 
 **Status:** milestones M0 and M1 are done: the transport, process, and session layers, the stand-in server, and checks F1 to F8, J4, and L1 to L9. M2 is done: J1 to J3, J5 to J7, C1 to C3, D1 to D6 and [`replay`](#report). F1, F2, F8, J1, J2, J5, J7 and L9 are judged across every scenario, and J3 follows its [scenario coverage rules](#json-rpc-correlation). M3 is under way: v0.1.0 is released with prebuilt binaries for five platforms (each checked against the stand-in on its own platform, with SHA-256 checksums and build provenance), after a manual run against gopls, rust-analyzer, lua-language-server and basedpyright. v0.2.0 adds [profiles](#profiles-optional-toml) (`[server]`, `[workspace]`, `[client].initialization_options` and `configuration`, `[document]`, `[allow]`) with example profiles for those four servers, [K1 and R1 to R4](#capabilities-and-robustness), and [JUnit and Markdown reports](#report); the [stock-server CI matrix](../ci/stock-servers/README.md) is implemented; `[client.capabilities]` came later (see below). v0.3.0 adds [K2](#capabilities-and-robustness). v0.4.0 expands the [example profile catalogue](../examples/profiles/README.md) to 18 servers and the [stock-server CI matrix](../ci/stock-servers/README.md) to 11, accepts unknown values of the tag and kind enumerations clients must tolerate in K2, refines [K2's failure detail](#capabilities-and-robustness), and [isolates Content-Type probes](#framing-and-output). M4 is done (see the [integration milestone](#milestones)). v0.5.0 adds experimental [seeded source mutation](source-mutations.md), steps 1 to 7 of its plan: under `--mutate`, M1 to M3 are judged, D1, D2, D6 and K1 also judge the mutated texts, and the first three failing or erroring cases are run again alone; the stock example profiles have `[mutation]` sections, [measured on the pinned servers](mutation-stock-servers.md), and the stock matrix runs a mutation job per server against its recorded `.mutation.verdicts`. See the
-[mutation implementation status](source-mutations.md) for current behavior and the
-[implementation plan](source-mutations.md#implementation-plan) for the remaining step,
-minimisation. A [stand-in experiment](source-mutations.md#step-8-experiment) tested the proposal outside the CLI.
+[mutation reference](source-mutations.md) for the implementation and
+[stand-in experiment](source-mutations.md#step-8-experiment).
 D6's [candidate rules](#documents-and-positions) apply in the documents and mutation scenarios.
 v0.6.0 warns on stderr about a short mutation case start window, summarizes the server's Error and Warning messages
 during mutation in the [reports](#report), makes F1 `ERROR`, not `FAIL`, on a frame lspcheck's own cleanup may have
@@ -40,6 +39,8 @@ The development build can [confirm repeat runs](portable-baselines.md#confirm-re
 It adds causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats.
 Comparisons show the recorded causes when a check first fails and additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
+The development build also adds experimental [mutation minimisation](source-mutations.md#step-8)
+for a reproduced M1 exit or K1 `MethodNotFound` reply.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -763,6 +764,11 @@ After successful initialization, all four robustness scenarios and `capabilities
 These belong to the opt-in `mutation` scenario of [seeded source mutation](source-mutations.md), which owns their
 verdict rules, scenario selection and implementation status. See the [README](../README.md#profiles) for usage.
 
+With `--mutate --minimize`, lspcheck finishes ordinary isolation first, then tries to shorten one
+case. It reuses the mutation scenario with a subset of the original edits and requests. Each trial
+runs in a fresh workspace. Only the main run contributes to checks, comparison inputs and baselines.
+The [matching rules and budgets](source-mutations.md#step-8) also apply to the three confirmations.
+
 ## Profiles (optional TOML)
 Profiles are implemented in `src/profile.rs`; the [README](../README.md#profiles) owns the supported profile example,
 command and timeout precedence, path rules, and common usage. This section records implementation details. The documents scenario still uses its [plain-text probe documents](#documents-and-positions);
@@ -944,7 +950,9 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   `transcripts: DIR` for cross-cutting failures and errors, using the shared parent of the recorded scenario paths.
 - For mutation runs, see the [stderr advisory](source-mutations.md#bounds) and
   [server message summary](source-mutations.md#reports-transcripts-and-reproduction).
-- `--transcripts DIR`: one JSONL per session with direction, monotonic timestamp, raw bytes (base64 when not UTF-8),
+- With `--minimize`, the terminal, Markdown and JSON reports include a [minimisation summary](source-mutations.md#step-8)
+  when the mutation run reached isolation. Only the last confirmed smaller session gets an additional transcript.
+- `--transcripts DIR`: one JSONL per recorded session with direction, monotonic timestamp, raw bytes (base64 when not UTF-8),
   how the reader split them into frames, and stderr. Each file includes a meta line naming the workspace and the
   files it held, so a replay can recreate it. Each event takes a sequence number from a process-wide atomic counter:
   each write piece reserves one before its first byte, and a read takes one when recorded. `Session::finish` sorts

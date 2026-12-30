@@ -9,8 +9,9 @@ baselines, polls them after each restoration and judges M3, with `expect` and `n
 the first three failing or erroring cases are [run again alone](#step-6), and the report says whether each
 reproduced. Step 7 is in place: the stock example profiles have `[mutation]` sections,
 [measured](mutation-stock-servers.md) on the pinned servers, and the [matrix](../ci/stock-servers/README.md) runs a
-mutation job per server against its `.mutation.verdicts`. `--mutate` and its two flags are experimental and listed in
-`--help`. See [how steps 3, 5 and 6 are built](#step-3) and the
+mutation job per server against its `.mutation.verdicts`. The development build adds [step 8](#step-8),
+opt-in minimisation for M1 and K1. The mutation flags are experimental and listed in `--help`.
+See [how steps 3, 5 and 6 are built](#step-3) and the
 [design status](design.md) for its place in the roadmap.
 
 ## Context
@@ -509,10 +510,9 @@ probe), from the same seed, and writes `mutation-case-17.jsonl`. The report says
 isolation run judges nothing, like `replay`: the verdicts come from the main run alone, so they can't depend on
 whether a flaky reproduction worked.
 
-**Minimisation** is proposed for [step 8](#step-8-experiment). The proposal would drop steps, then edits,
-then requests, keeping an attempt only when the same check fails the same way. It allows at most 16 fresh
-sessions, each with the case budget, inside the run deadline. A reduced transcript would help reproduce the
-failure without changing the verdict.
+To try to shorten one isolated failure, add `--minimize` to `--mutate` in the development build.
+With `--transcripts DIR`, a confirmed reduction gets its own replayable recording in that directory.
+See [step 8](#step-8) for the matching rules and limits.
 
 ### Stand-in faults and tests
 
@@ -632,7 +632,7 @@ Each step is one small pull request with its tests, docs and changelog entry whe
 6. **Isolation.** Implemented: rerunning failing cases alone and writing their transcripts ([step 6](#step-6)).
 7. **Stock matrix.** Implemented: `[mutation]` in the example profiles, a mutation job per server and
    `.mutation.verdicts` (a workflow change, so the maintainer merges it).
-8. **Minimisation.** [Tested on the stand-in](#step-8-experiment). The CLI stops at isolation.
+8. **Minimisation.** Experimental [M1 and K1 reductions](#step-8), following a [stand-in experiment](#step-8-experiment).
 
 ### Step 3
 
@@ -787,6 +787,47 @@ Step 6 builds [isolation](#reports-transcripts-and-reproduction). Where the rule
 - Isolation is part of `--mutate`, with no flag of its own. It adds at most three sessions, each usually seconds
   long, and only to a run that found a trouble.
 
+### Step 8
+
+`--minimize` requires `--mutate`. Ordinary [isolation](#step-6) runs first. The search takes the
+first reproduced case with a matching failure in a selected check. It follows one observation
+from the main run through isolation and every successful trial.
+
+- **M1** requires the same exit status or signal, first observed during the request batch after
+  the same original step's `didChange` was written. The search keeps at least one request attempt
+  on that step so it can observe the exit before restoration. A closed output pipe alone, an exit
+  seen during a change or restoration, and a later exit during cleanup don't qualify. The timing
+  tells us when lspcheck noticed the exit. It cannot prove which edit caused it.
+- **K1** requires a timely `MethodNotFound` answer to the same method at the same original step
+  and request slot. The normal K1 rules still apply, including withdrawals. A late duplicate,
+  a baseline or recovery probe, or an interrupted case cannot supply this evidence.
+
+The search tries omitting other steps, keeping just the target request or observation attempt,
+then removing individual steps and edits. It always starts from the original plan. A retained
+edit must still remove the same bytes. A retained position must map unambiguously into the
+changed text, including around Unicode characters and CRLF. Whole-document requests use the
+new document, and workspace queries retain their text. A trial requires the same seed texts,
+position encoding, sync kind and selected method list. A timeout on a step request or incomplete
+output inspection can prevent confirmation.
+
+Every attempt uses a fresh session with the [isolation admission rule](#step-6) and the original
+`run_timeout` deadline. At most **16 sessions** follow the main mutation run, including ordinary
+isolation and **three fresh confirmations** of the chosen smaller plan. Cleanup still runs when
+time runs out. A candidate must be smaller than the isolated case in each successful run, comparing
+steps first, then edits, then fully written step requests. Baseline and recovery probes don't count.
+The search can miss a smaller case and makes no guarantee of minimality.
+
+When the run reaches isolation, `mutation.minimization` in JSON gives the `case`, `check`, number of
+`sessions`, `original` and `reduced` counts, `detail` and `transcript`. The terminal and Markdown reports
+show the detail and any saved path. Without a confirmed reduction, `reduced` and `transcript` are
+`null`. Without `--transcripts`, the search still runs and `transcript` is `null`.
+
+With `--transcripts DIR`, the last confirmation is saved as `mutation-case-<k>-minimized.jsonl`
+only if that path is free. A write failure is noted in the detail. The recording includes the
+projected edits and the one-based `original_steps` in the mutation meta line. Replay the file
+to repeat the shorter conversation. Rerunning the seed gives the original plan. No search result
+affects verdicts, exit status, JUnit, comparisons or portable baselines.
+
 ### Step 8 experiment
 
 A separate prototype tried to shorten 39 isolated cases from the stand-in, using seeds 1 to 12
@@ -800,8 +841,8 @@ same results. The clean stand-in completed every reduced case.
 
 The experiment used one synthetic file, incremental changes, UTF-16 positions and one request
 at a time. It relied on the stand-in publishing diagnostics for every version to tell which change
-preceded an exit. Other servers can skip versions. A general reducer would need to handle that
-uncertainty and preserve the isolation deadline. The search made no guarantee of minimality.
+preceded an exit. Other servers can skip versions. The [CLI implementation](#step-8) uses
+request batches to observe exits and shares the deadline with isolation.
 
 ## Decisions
 

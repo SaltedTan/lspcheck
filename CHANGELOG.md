@@ -2,11 +2,17 @@
 
 ## Unreleased
 
-Development builds identify themselves as `0.13.0-dev`. Keep using v0.12.0 for CI until you
-are ready to rerun the reference server and export a new baseline with the next release.
+**Upgrading from 0.12.0** — Rerun the reference server with the new release and export a fresh
+portable baseline. A baseline from `0.13.0-dev` also needs replacing. If CI reads the baseline
+from the base commit, merge the new file under a new name before switching the workflow.
+Two full reports from the same older version can still be compared.
 
 ### Added
 
+- `lspcheck --mutate --minimize` can shorten one reproduced M1 exit or K1 `MethodNotFound`
+  failure. This experimental option uses at most 16 fresh sessions including isolation.
+  Add `--transcripts DIR` to save the smaller case for replay after three confirmations.
+  Verdicts and exit status still come from the main run.
 - [`lspcheck baseline --confirm`](docs/portable-baselines.md#confirm-repeat-runs) checks another
   run of the reference server before writing a baseline. Repeat the flag for more runs.
   A change in setup, verdicts, failure causes or K1 coverage exits 2 and leaves the output untouched.

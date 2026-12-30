@@ -396,6 +396,20 @@ transcripts also record and restore file read, write and execute permissions, so
 
 ### Reproducing a failure
 
+With `--mutate`, lspcheck reruns up to three failing or erroring cases in fresh sessions.
+The [development build](CONTRIBUTING.md#run-your-first-check) can also try to shorten one
+reproduced M1 exit or K1 `MethodNotFound` reply. Add `--minimize` and choose a fresh transcript directory.
+
+```sh
+lspcheck --profile p.toml --mutate --minimize --transcripts out/
+```
+
+If a smaller case reproduces in three more sessions, the report points to a file such as
+`out/mutation-case-0-minimized.jsonl`. Pass that file to `lspcheck replay`. Like the original recording,
+it can contain complete files and settings. [Minimisation](docs/source-mutations.md#step-8) is
+experimental. It shares the run deadline, allows up to 16 fresh sessions including isolation
+and leaves verdicts and exit status unchanged.
+
 `lspcheck replay` re-runs one recorded session against a server, without judging any check:
 
 ```sh
