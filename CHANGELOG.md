@@ -9,6 +9,12 @@ Two full reports from the same older version can still be compared.
 
 ### Added
 
+- [`lspcheck profile list` and `lspcheck profile show NAME`](docs/profiles.md#use-an-example)
+  let you find and save built-in example profiles offline. Install the language server separately.
+- `lspcheck explain ID` shows the rule behind a check, what to investigate, how to rerun it
+  with transcripts and where to find the related specification.
+- [`--progress`](docs/running-checks.md#reports-and-transcripts) prints the current scenario
+  and total on stderr as checks run. Combine it with `--brief` for a short final report.
 - [`lspcheck --brief`](docs/running-checks.md#reports-and-transcripts) keeps failures, errors and
   totals in the terminal. Saved reports, transcripts and exit status are unchanged.
 - `lspcheck --mutate --minimize` can shorten one reproduced M1 exit or K1 `MethodNotFound`

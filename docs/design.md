@@ -42,7 +42,8 @@ CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage
 The development build also adds experimental [mutation minimisation](source-mutations.md#step-8)
 for a reproduced M1 exit or K1 `MethodNotFound` reply.
 The CLI shows first-run examples, groups options by task and offers a [brief terminal report](#report)
-with startup diagnostics.
+with startup diagnostics. The development build includes the [example profiles](profiles.md#use-an-example),
+offline guidance for every check and optional scenario progress.
 For usage, see [running checks](running-checks.md) and [server profiles](profiles.md).
 The [changelog](../CHANGELOG.md) lists changes by release.
 
@@ -874,6 +875,12 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   The [mutation reference](source-mutations.md#profile-schema) defines how lspcheck validates `[mutation]`.
 
 ## Report
+- `lspcheck profile list` and `profile show NAME` use the [TOML examples embedded at build time](../src/bundled_profiles.rs).
+  `lspcheck explain ID` combines the check catalogue with [investigation advice](../src/explain.rs).
+  These lookups run before profile loading, workspace creation or server startup.
+- `--progress` reports the current scenario and total on stderr before each launch attempt.
+  The runner uses the same plan for counting and execution. Skipped scenarios have no progress
+  entry. Extra sessions for isolation and minimisation stay within the mutation scenario.
 - For server runs, `--brief` hides `PASS`, `SKIP` and `N/E` rows in the terminal. Counts, mutation
   evidence, saved reports and exit status still use the full selection. If no session started
   and every attempt failed for the same reason, the terminal shows one workspace or launch

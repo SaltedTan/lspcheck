@@ -966,6 +966,17 @@ pub const EXTENDED: &[&str] = &["D1", "D2", "D6", "K1"];
 /// Runs the scenarios needed for `selected` (every check when empty) and
 /// returns them with cross-cutting verdicts appended as a final "all" run.
 pub async fn run(cfg: &Config, selected: &[String]) -> Result<Vec<ScenarioRun>, String> {
+    run_with_progress(cfg, selected, |_, _, _| {}).await
+}
+
+/// Report each planned scenario immediately before attempting to start it.
+/// A skipped scenario has no session. Isolation and minimisation belong to
+/// the mutation scenario and share its original deadline.
+pub async fn run_with_progress(
+    cfg: &Config,
+    selected: &[String],
+    mut on_start: impl FnMut(usize, usize, &str),
+) -> Result<Vec<ScenarioRun>, String> {
     let wants = |id: &str| selected.is_empty() || selected.iter().any(|s| s == id);
     let skipped = |id: &str| cfg.skip.iter().any(|s| s.id == id);
     // A scenario runs when one of its checks, or a cross-cutting check, is
@@ -974,42 +985,52 @@ pub async fn run(cfg: &Config, selected: &[String]) -> Result<Vec<ScenarioRun>, 
     let judges = |id: &str| wants(id) && !skipped(id);
     let any_cross = CROSS_CUTTING.iter().chain(SETTLED_ACROSS).any(|c| judges(c));
     let any_extended = EXTENDED.iter().any(|c| judges(c));
-    let mut runs = Vec::new();
+    // Count and run the same plan. Only mutation can produce a synthetic
+    // skip here, even when a cross-cutting check needs every other session.
+    let mut plan = Vec::new();
+    let mut skipped_mutation = None;
     for s in SCENARIOS {
+        let wanted = s.checks.iter().any(|c| judges(c));
         if s.name == MUTATION {
-            // Opt-in: without --mutate, cross-cutting checks never start it.
             let skip = match &cfg.mutation {
                 None => Some(MUTATION_OFF),
                 Some(m) if m.seeds.is_empty() => Some(NO_SEED_FILE),
                 Some(_) => None,
             };
-            match skip {
-                Some(why) if s.checks.iter().any(|c| judges(c)) => runs.push(ScenarioRun {
-                    name: s.name,
-                    results: s.checks.iter().map(|id| result(s.name, id, Verdict::Skip, why)).collect(),
-                    observed: None,
-                    startup_error: None,
-                    transcript: None,
-                    mutation: None,
-                }),
-                Some(_) => {}
-                None if any_cross || any_extended || s.checks.iter().any(|c| judges(c)) => {
-                    if let Some(warning) =
-                        cfg.mutation.as_ref().and_then(|m| m.start_window_warning(cfg.request_timeout))
-                    {
-                        // Advisory: a stderr that can't be written stops nothing.
-                        let _ = writeln!(std::io::stderr().lock(), "lspcheck: warning: {warning}");
-                    }
-                    let mut run = run_scenario(s, cfg).await?;
-                    isolate_cases(cfg, &mut run, &judges).await;
-                    runs.push(run)
+            if let Some(why) = skip {
+                if wanted {
+                    skipped_mutation = Some(ScenarioRun {
+                        name: s.name,
+                        results: s.checks.iter().map(|id| result(s.name, id, Verdict::Skip, why)).collect(),
+                        observed: None,
+                        startup_error: None,
+                        transcript: None,
+                        mutation: None,
+                    });
                 }
-                None => {}
+                continue;
             }
-        } else if any_cross || s.checks.iter().any(|c| judges(c)) {
-            runs.push(run_scenario(s, cfg).await?);
+        }
+        if wanted || any_cross || (s.name == MUTATION && any_extended) {
+            plan.push(s);
         }
     }
+    let mut runs = Vec::new();
+    for (index, s) in plan.iter().enumerate() {
+        if s.name == MUTATION
+            && let Some(warning) = cfg.mutation.as_ref().and_then(|m| m.start_window_warning(cfg.request_timeout))
+        {
+            // Advisory: a stderr that can't be written stops nothing.
+            let _ = writeln!(std::io::stderr().lock(), "lspcheck: warning: {warning}");
+        }
+        on_start(index + 1, plan.len(), s.name);
+        let mut run = run_scenario(s, cfg).await?;
+        if s.name == MUTATION {
+            isolate_cases(cfg, &mut run, &judges).await;
+        }
+        runs.push(run);
+    }
+    runs.extend(skipped_mutation);
     combine_extended(&mut runs);
     settle_l2(&mut runs);
     let cross: Vec<CheckResult> = [

@@ -1,6 +1,10 @@
 // Copyright 2026 The lspcheck Authors.
 // SPDX-License-Identifier: Apache-2.0
 
+mod bundled_profiles;
+mod explain;
+
+use bundled_profiles::PROFILES;
 use clap::{Parser, Subcommand};
 use lspcheck::checks::{self, Config};
 use lspcheck::compare;
@@ -19,8 +23,13 @@ const QUICK_START: &str = "Check a language server over stdio. Put its command a
 Check startup and shutdown with basedpyright on your PATH
   lspcheck --only L1,L4 -- basedpyright-langserver --stdio
 
-Run the example profile from the lspcheck repository
-  lspcheck --profile examples/profiles/basedpyright.toml";
+Save an example to a new file, review it, then run it
+  lspcheck profile show basedpyright > basedpyright.toml
+  lspcheck --profile basedpyright.toml --brief --progress
+
+Find more examples or investigate a result
+  lspcheck profile list
+  lspcheck explain L4";
 
 #[derive(Parser)]
 #[command(
@@ -45,6 +54,7 @@ struct Cli {
 
     /// Load a TOML profile for the server and workspace.
     ///
+    /// Use `lspcheck profile list` to find built-in examples.
     /// Profiles can also set timeouts, client settings, allowances and the document for K1.
     /// A command-line flag overrides the profile, which overrides the default.
     #[arg(long, value_name = "PATH", help_heading = "Run checks")]
@@ -61,6 +71,10 @@ struct Cli {
     /// Report files and transcripts are unchanged.
     #[arg(long, help_heading = "Reports and transcripts")]
     brief: bool,
+
+    /// Print each scenario's number and name to stderr as it starts.
+    #[arg(long, help_heading = "Reports and transcripts")]
+    progress: bool,
 
     /// Write a JSON report.
     #[arg(long, value_name = "PATH", help_heading = "Reports and transcripts")]
@@ -131,6 +145,14 @@ struct Cli {
 enum Cmd {
     /// List every check with its basis and specification section.
     List,
+    /// Explain a check and show how to investigate it, for example `lspcheck explain L4`.
+    Explain {
+        /// Check ID from `lspcheck list`.
+        id: String,
+    },
+    /// Browse the built-in example profiles without starting a server.
+    #[command(subcommand)]
+    Profile(ProfileCmd),
     /// Save a portable baseline from a reviewed JSON report.
     ///
     /// Keeps verdicts, public failure codes, host and run settings. Omits
@@ -198,6 +220,33 @@ enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ProfileCmd {
+    /// List the names accepted by `lspcheck profile show`.
+    List,
+    /// Print a profile as TOML, for example `lspcheck profile show gopls > gopls.toml`.
+    ///
+    /// Redirect to a new file. Review the command and install the server before using --profile.
+    Show {
+        /// Name from `lspcheck profile list`, without the .toml extension.
+        name: String,
+    },
+}
+
+// A truncated profile can still be valid TOML. Report a failed redirect.
+fn print_text(text: &str) {
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        let _ = writeln!(std::io::stderr().lock(), "lspcheck: can't write to stdout: {e}");
+        std::process::exit(2);
+    }
+}
+
+fn unknown_check(id: &str) -> ! {
+    let _ = writeln!(std::io::stderr().lock(), "lspcheck: unknown check {id:?}. Use `lspcheck list` to see check IDs.");
+    std::process::exit(2);
+}
+
 // Publish only complete files. Never overwrite either input, even through
 // a hard link, or silently replace one output with the other.
 fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
@@ -253,6 +302,29 @@ fn main() {
         Some(_) => {}
     }
     let cli = Cli::parse();
+    if let Some(Cmd::Explain { id }) = cli.command {
+        let text = explain::explain(&id).unwrap_or_else(|| unknown_check(&id));
+        return print_text(&text);
+    }
+    if let Some(Cmd::Profile(command)) = cli.command {
+        match command {
+            ProfileCmd::List => {
+                let names: String = PROFILES.iter().map(|(name, _)| format!("{name}\n")).collect();
+                print_text(&names);
+            }
+            ProfileCmd::Show { name } => {
+                let Some((_, text)) = PROFILES.iter().find(|(stem, _)| *stem == name) else {
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "lspcheck: unknown profile {name:?}. Use `lspcheck profile list` to see example names."
+                    );
+                    std::process::exit(2);
+                };
+                print_text(text);
+            }
+        }
+        return;
+    }
     if let Some(Cmd::List) = cli.command {
         for c in checks::CATALOGUE {
             println!("{:<3} {:<6} {}\n    {}", c.id, c.basis.label(), c.title, checks::spec_url(c));
@@ -347,8 +419,7 @@ fn main() {
     };
     for id in &cli.only {
         if !checks::CATALOGUE.iter().any(|c| c.id == id) {
-            eprintln!("lspcheck: unknown check {id:?}; `lspcheck list` shows them");
-            std::process::exit(2);
+            unknown_check(id);
         }
     }
     let p = loaded.unwrap_or_default();
@@ -403,7 +474,12 @@ fn main() {
         minimize: cli.minimize,
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
-    let runs = match rt.block_on(checks::run(&cfg, &cli.only)) {
+    let progress = |current, total, name: &str| {
+        if cli.progress {
+            let _ = writeln!(std::io::stderr().lock(), "lspcheck: [{current}/{total}] running {name}");
+        }
+    };
+    let runs = match rt.block_on(checks::run_with_progress(&cfg, &cli.only, progress)) {
         Ok(runs) => runs,
         Err(e) => {
             eprintln!("lspcheck: {e}");

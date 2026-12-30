@@ -4,6 +4,10 @@ Use the [quick start](../README.md#quick-start) for a first run. To investigate 
 find the check ID with `lspcheck list` and run it again with `--only`. For example, to see
 how a server shuts down, run `lspcheck --only L4,L6 -- ./my-server --stdio`.
 
+**Development build.** Run `lspcheck explain L4` for the rule, what to look for in the
+shutdown exchange, a rerun command and a link to the specification. Use the exact ID
+from `lspcheck list`. The explanation works offline and starts no server.
+
 - [Read a full report](#full-example) or [look up a verdict](../README.md#verdicts).
 - [Look up a check](#what-the-checks-exercise) and [replay its transcript](#replay).
 - [Investigate incomplete evidence](#inspection-limits) or [check for leftover processes](#platforms).
@@ -164,6 +168,18 @@ and leaves verdicts and exit status unchanged.
 For example, `lspcheck --brief --json report.json -- ./my-server --stdio` runs the full suite
 and saves every result. The counts still include skipped and unexercised checks. You can
 combine `--brief` with `--only` to narrow the selection or `--strict` to change the exit policy.
+
+Add `--progress` to see each scenario as it starts on stderr. For example,
+`lspcheck --progress --only L4,L6,L7 -- ./my-server --stdio` prints two updates.
+
+```text
+lspcheck: [1/2] running lifecycle
+lspcheck: [2/2] running exit-without-shutdown
+```
+
+L4 and L6 share one session. A check such as F1 needs several. The count includes launch
+attempts and excludes skipped scenarios. Mutation, its isolated cases and minimisation count
+as one scenario. Progress leaves stdout, report files, transcripts and exit status unchanged.
 
 `--json` writes a versioned machine-readable report, `--junit` a JUnit XML report for CI test tabs,
 and `--markdown` a summary table for a CI step summary. You can combine these flags when running checks.

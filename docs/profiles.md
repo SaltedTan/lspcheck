@@ -9,8 +9,15 @@ execute programs and copy files into [transcripts](running-checks.md#reports-and
 Choose a server from the [profile catalogue](../examples/profiles/README.md) and install the tools
 listed for it. You can save just the TOML file. The examples include their own project files.
 
-For example, with `gopls` and `go` on your `PATH`, save [gopls.toml](../examples/profiles/gopls.toml)
-in your current directory. Run K1 to ask about Go code, then repeat it against another build.
+**Development build.** Run `lspcheck profile list` to see the examples included in your binary.
+Use the exact name without `.toml`. For example, `lspcheck profile show gopls` prints the Go
+profile to stdout. Both commands work offline without starting or installing a server.
+To save the example, use `lspcheck profile show gopls > gopls.toml` in an empty directory.
+Shell redirection can overwrite an existing file. If your shell changes the output encoding,
+save the file as UTF-8.
+
+With `gopls` and `go` on your `PATH` and [gopls.toml](../examples/profiles/gopls.toml) in your
+current directory, run K1 to ask about Go code, then repeat it against another build.
 
 ```sh
 lspcheck --profile gopls.toml --only K1
