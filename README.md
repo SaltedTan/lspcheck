@@ -99,7 +99,7 @@ lspcheck compare --strict baseline.json current.json --json comparison.json --ma
 ```
 
 The first command creates a [portable baseline](docs/portable-baselines.md) and prints the check count
-and accepted failures. Review the file before sharing it. It keeps verdicts, K1 method names, platform
+and accepted failures. Review the file before sharing it. It keeps verdicts, public method names, platform
 and run settings. It omits commands, paths and diagnostics. Keep the full reports private. For a local
 comparison you can also pass `reference.json` directly to `compare`.
 
@@ -112,10 +112,14 @@ The [development build](CONTRIBUTING.md#run-your-first-check) shows recorded cau
 [first fails](docs/regression-comparison.md#worked-example). For example, `duplicate-reply` on J2
 means the server answered the same request twice.
 
-It also tracks D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4. A server might start exiting immediately
-after a valid `shutdown` reply. Even if L4 already failed because the old server gave a wrong reply,
-`compare` flags the new cause (`premature-exit`) and exits 1. If lspcheck can't determine whether
-the process exited after a valid reply, L4 and L6 report `ERROR`.
+The development build also tracks causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4.
+If diagnostics already contained invalid positions and document symbols start returning them too,
+D1 reports `textDocument/documentSymbol` as a new cause and the comparison exits 1.
+
+A server might start exiting immediately after a valid `shutdown` reply. Even if L4 already failed
+because the old server gave a wrong reply, `compare` flags the new cause (`premature-exit`)
+and exits 1. If lspcheck can't determine whether the process exited after a valid reply, L4 and
+L6 report `ERROR`.
 
 If the server used to exit with the wrong status and now stays running, L6 or L7 records
 `still-running`. With `--strict`, that change also exits 1.

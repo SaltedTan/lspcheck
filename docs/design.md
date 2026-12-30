@@ -36,7 +36,7 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats. Comparisons show the
+The development build adds causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats. Comparisons show the
 recorded causes when a check first fails and any additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
@@ -881,6 +881,11 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
+  D1, D3 and D5 keep the method alongside each invalid position. D1 collects methods from the
+  documents and mutation scenarios. D3 and D5 use the same positions for their verdicts and
+  causes, excluding positions that a counting fault could explain. Only public method names
+  enter the cause list. The comparison checks mutation-only methods against the recorded
+  request filter when available.
   D4 records the first unsuccessful request. If the process exits or closes its output on
   `didClose`, the next write may succeed or fail. Both paths record `closed:server-lost` when
   D4 fails. A child can keep the pipe open, so D4 checks for an available exit status at timeout.

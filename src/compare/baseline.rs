@@ -291,6 +291,21 @@ mod tests {
     }
 
     #[test]
+    fn a_mutation_only_d1_cause_requires_a_matching_request_filter() {
+        let mut doc = report();
+        doc["results"][0] = json!({
+            "id": "D1", "basis": "MUST", "verdict": "fail", "causes": ["textDocument/definition"]
+        });
+        assert!(Baseline::create(&doc.to_string()).is_err());
+        let mut compact = project(&report());
+        compact["results"][0] = doc["results"][0].clone();
+        assert!(check(&compact, &report()).is_err());
+        // The documents scenario can still ask for symbols without a mutation request.
+        doc["results"][0]["causes"] = json!(["textDocument/documentSymbol"]);
+        assert!(Baseline::create(&doc.to_string()).is_ok());
+    }
+
+    #[test]
     fn only_public_fields_survive_in_catalogue_order() {
         let mut doc = report();
         let expected = project(&doc);
@@ -458,7 +473,10 @@ mod tests {
     #[test]
     fn baselines_need_a_complete_run_and_failure_codes() {
         for (id, verdict) in [
+            ("D1", "fail"),
+            ("D3", "fail"),
             ("D4", "fail"),
+            ("D5", "fail"),
             ("D6", "fail"),
             ("F1", "fail"),
             ("F1", "error"),

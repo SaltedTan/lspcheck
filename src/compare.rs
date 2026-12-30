@@ -11,7 +11,7 @@ pub use baseline::Baseline;
 
 use crate::checks::{Basis, Verdict};
 use crate::report::SCHEMA;
-use crate::{capabilities, metamodel};
+use crate::{capabilities, documents, metamodel};
 use serde::de::{IntoDeserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -96,10 +96,12 @@ fn k1_method(name: &str) -> bool {
 }
 
 // The output can appear in CI logs and Markdown. Accept only public rule
-// names and methods from the K1 table or K2 model, never report prose.
+// names and methods the check can judge, never report prose.
 // A portable reference needs causes exactly when the check records them.
 fn cause_validator(id: &str) -> Option<fn(&str) -> bool> {
     Some(match id {
+        "D1" => |method| documents::is_position_method(method, true),
+        "D3" | "D5" => |method| documents::is_position_method(method, false),
         "D4" => |code| {
             matches!(
                 code,
@@ -275,7 +277,7 @@ impl Report {
             if !valid_id(&row.id) {
                 return Err("invalid check ID".into());
             }
-            if !row.valid_causes() {
+            if !row.valid_causes() || (row.id == "D1" && !row.causes.iter().all(|m| self.could_judge_position(m))) {
                 return Err(format!("invalid failure causes for {}", row.id));
             }
             if row.mutation_failure && (row.id != "K1" || self.mutation.is_none() || row.causes.is_empty()) {
@@ -300,6 +302,18 @@ impl Report {
             }
         }
         Ok(rows)
+    }
+
+    // Documents and recovery probes are independent of the step request filter.
+    // Only a mutation step can supply a position from any other allowed method.
+    fn could_judge_position(&self, method: &str) -> bool {
+        documents::is_position_method(method, false)
+            || (self.mutation.is_some()
+                && self
+                    .inputs
+                    .as_ref()
+                    .and_then(|Object(h)| h.known.as_ref())
+                    .is_none_or(|inputs| inputs.allows_mutation_request(method)))
     }
 
     fn plan(&self) -> Option<(u32, u64, u64)> {
@@ -897,6 +911,12 @@ mod tests {
             report.index().map(|_| ())
         };
         for (id, verdict, codes) in [
+            ("D1", Fail, json!(["textDocument/completion"])),
+            ("D1", Fail, json!(["textDocument/definition"])), // requires mutation
+            ("D1", Fail, json!(["textDocument/hover\nprivate"])),
+            ("D3", Fail, json!(["textDocument/documentColor"])),
+            ("D5", Fail, json!(["textDocument/rangeFormatting"])),
+            ("D5", Pass, json!(["textDocument/formatting"])),
             ("D4", Fail, json!(["closed:unanswered", "plain:unanswered"])),
             ("D4", Fail, json!(["disk:unanswered", "disk:server-lost"])),
             ("D4", Fail, json!(["private:unanswered"])),
@@ -951,6 +971,9 @@ mod tests {
             ("R3", Fail, json!(["unanswered"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
+        }
+        for id in ["D1", "D3", "D5"] {
+            read(id, Fail, json!(["textDocument/diagnostic", "textDocument/formatting"])).unwrap();
         }
         for request in ["closed", "disk", "missing", "plain"] {
             for what in ["unanswered", "server-lost"] {
