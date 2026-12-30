@@ -104,10 +104,15 @@ and run settings. It omits commands, paths and diagnostics. Keep the full report
 comparison you can also pass `reference.json` directly to `compare`.
 
 The comparison matches checks by ID. A new `MUST` failure fails the job even if another check was fixed.
-Use `--strict` to include new `SHOULD` and `POLICY` failures too. For J2, J4, J5, K1, K2, L5 and R1, a new
+Use `--strict` to include new `SHOULD` and `POLICY` failures too. A new
 [failure cause](docs/regression-comparison.md#failure-causes) counts even when the check already failed.
+Version 0.12.0 tracks causes for J2, J4, J5, K1, K2, L5 and R1.
 For example, if a server used to return the wrong error for malformed JSON and now exits,
 `compare --strict` flags the exit as a new R1 failure.
+
+The development build also tracks D6, L1 and R2. If a server used to return too few selection
+ranges and now returns a parent range that excludes its child, `compare` flags a new D6 failure
+even without `--strict`.
 
 Since v0.11.0, K1 tracks failures by method. If an advertised completion request starts returning
 `MethodNotFound`, CI catches it even when hover already failed K1. If the server stops advertising

@@ -99,6 +99,7 @@ fn k1_method(name: &str) -> bool {
 // names and methods from the K1 table or K2 model, never report prose.
 fn valid_cause(id: &str, code: &str) -> bool {
     match id {
+        "D6" => matches!(code, "entry-count" | "position-outside" | "parent-containment"),
         "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
         "J4" => {
             matches!(code, "plain:wrong-response" | "plain:unanswered" | "dollar:wrong-response" | "dollar:unanswered")
@@ -129,8 +130,18 @@ fn valid_cause(id: &str, code: &str) -> bool {
             }
             _ => false,
         },
+        "L1" => matches!(code, "wrong-response" | "unanswered" | "notification-reply"),
         "L5" => matches!(code, "wrong-response" | "unanswered"),
         "R1" => matches!(code, "wrong-response" | "server-exit" | "unanswered"),
+        "R2" => matches!(
+            code,
+            "params:unexpected-result"
+                | "params:malformed-response"
+                | "params:server-exit"
+                | "params:unanswered"
+                | "probe:server-exit"
+                | "probe:unanswered"
+        ),
         _ => false,
     }
 }
@@ -143,15 +154,16 @@ impl Row {
         if self.verdict != Verdict::Fail || !self.causes.iter().all(|code| valid_cause(&self.id, code)) {
             return false;
         }
-        // Each of these requests has only one outcome. R1 can also have
-        // a separate violation for the reply to the malformed body.
+        // Each request has one outcome. L1 and R1 can also have an
+        // independent violation. R2 only probes after a valid error.
         let has = |code: &str| self.causes.iter().any(|c| c == code);
         match self.id.as_str() {
             "J4" => {
                 !(has("plain:wrong-response") && has("plain:unanswered")
                     || has("dollar:wrong-response") && has("dollar:unanswered"))
             }
-            "L5" => self.causes.len() == 1,
+            "L1" => !(has("wrong-response") && has("unanswered")),
+            "L5" | "R2" => self.causes.len() == 1,
             "R1" => !(has("server-exit") && has("unanswered")),
             _ => true,
         }
@@ -786,6 +798,7 @@ mod tests {
             report.index().map(|_| ())
         };
         for (id, verdict, codes) in [
+            ("D6", Fail, json!(["entry-count", "private"])),
             ("J2", Pass, json!(["unsent-id"])),
             ("J2", Fail, json!([])),
             ("J2", Fail, json!(null)),
@@ -803,17 +816,25 @@ mod tests {
             ("K2", Fail, json!(["request:window/logMessage"])),
             ("K2", Fail, json!(["result:shutdown"])),
             ("K2", Fail, json!(["result:textDocument/hover\nprivate"])),
+            ("L1", Fail, json!(["wrong-response", "unanswered"])),
+            ("L1", Fail, json!(["server-exit"])),
             ("L5", Fail, json!(["server-exit"])),
             ("L5", Fail, json!(["wrong-response", "unanswered"])),
             ("R1", Fail, json!(["server-exit", "unanswered"])),
             ("R1", Fail, json!(["wrong-response\nprivate"])),
+            ("R2", Fail, json!(["params:unexpected-result", "probe:server-exit"])),
+            ("R2", Fail, json!(["probe:malformed-response"])),
+            ("R2", Fail, json!(["private:server-exit"])),
             ("F1", Fail, json!(["unsent-id"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
         }
+        read("D6", Fail, json!(["entry-count", "position-outside", "parent-containment"])).unwrap();
         read("J4", Fail, json!(["plain:unanswered", "dollar:wrong-response"])).unwrap();
         read("J4", Fail, json!(["dollar:unanswered", "plain:wrong-response"])).unwrap();
         read("K2", Fail, json!(["request:workspace/configuration", "result:textDocument/hover"])).unwrap();
+        read("L1", Fail, json!(["notification-reply", "wrong-response"])).unwrap();
+        read("L1", Fail, json!(["notification-reply", "unanswered"])).unwrap();
         read("R1", Fail, json!(["wrong-response", "server-exit"])).unwrap();
         read("R1", Fail, json!(["wrong-response", "unanswered"])).unwrap();
     }

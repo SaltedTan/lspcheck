@@ -36,6 +36,7 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
+The development build adds causes for D6, L1 and R2 in both formats.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -871,13 +872,20 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
+  D6 collects all observed count and containment violations across the documents and mutation
+  scenarios, including findings beyond the examples shown in the detail. If the text has been
+  evicted, only the entry count can contribute a cause.
   J2 collects every unmatched reply it blames. An early reply remains early even if the request
   gets a separate answer later. J5 inspects all independent fields of each rejected envelope.
   J4 and L5 distinguish a wrong reply from an unanswered request. Each J4 cause identifies the
-  ordinary or `$/` request. R1 can record a wrong reply to the malformed body and a failure to
-  serve the next request in the same run. A missing reply counts only after the session ends and
-  lspcheck knows it inspected the whole wait for that request. A wrong reply seen directly stands
-  even if another reply could have been missed.
+  ordinary or `$/` request. L1 can also record a reply to the notification independently of the
+  request's outcome. R1 can record a wrong reply to the malformed body and a failure to
+  serve the next request in the same run. R2 records a single cause. It only sends the plain
+  probe after a well-formed error. If stdout closes, R2 waits up to `--exit-timeout` for the
+  process status without extending the reply window. If a request times out, R2 checks for an
+  exit status already available because a child may still have stdout open.
+  A missing reply counts only after the session ends and lspcheck knows it inspected the whole
+  wait for that request. A wrong reply seen directly stands even if another reply could have been missed.
   K1 collects distinct methods from the final request outcomes, after late replies and possible
   withdrawals have been considered. It combines failures from the capabilities and mutation scenarios.
   Only the capabilities scenario supplies method coverage. The mutation scenario samples requests,

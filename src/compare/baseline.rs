@@ -181,7 +181,7 @@ fn validate_reference(report: &Report) -> Result<(), String> {
         // need the failing methods, even when the input is an older report.
         let legacy_k1 = report.schema == SCHEMA && row.id == "K1" && row.methods.is_none();
         if row.verdict == Verdict::Fail
-            && matches!(row.id.as_str(), "J2" | "J4" | "J5" | "K1" | "K2" | "L5" | "R1")
+            && matches!(row.id.as_str(), "D6" | "J2" | "J4" | "J5" | "K1" | "K2" | "L1" | "L5" | "R1" | "R2")
             && row.causes.is_empty()
             && !legacy_k1
         {
@@ -458,14 +458,17 @@ mod tests {
     #[test]
     fn baselines_need_a_complete_run_and_failure_codes() {
         for (id, verdict) in [
+            ("D6", "fail"),
             ("F1", "error"),
             ("F1", "skip"),
             ("J2", "fail"),
             ("J4", "fail"),
             ("J5", "fail"),
             ("K2", "fail"),
+            ("L1", "fail"),
             ("L5", "fail"),
             ("R1", "fail"),
+            ("R2", "fail"),
         ] {
             let basis = CATALOGUE.iter().find(|c| c.id == id).unwrap().basis;
             let row = json!({"id":id, "basis":basis, "verdict":verdict});

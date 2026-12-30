@@ -1267,8 +1267,8 @@ fn unseen_l2(runs: &mut [ScenarioRun]) {
 /// Folds the mutation scenario's verdict for each check it extends into the
 /// one the check's own scenario gives: the higher-ranked verdict wins (the
 /// own scenario's on a tie), with the scenario it came from, and the detail
-/// gives both, each with its scenario. For K1, keep causes from both runs
-/// and method coverage from the capabilities scenario, whichever wins.
+/// gives both, each with its scenario. Causes from both runs are kept, and
+/// K1's method coverage from the capabilities scenario, whichever wins.
 /// A check whose own scenario didn't judge it keeps the mutation verdict.
 fn combine_extended(runs: &mut [ScenarioRun]) {
     let Some(m) = runs.iter().position(|r| r.name == MUTATION) else { return };
@@ -1706,6 +1706,13 @@ impl Ctx<'_> {
         }
     }
 
+    /// Every cause D6 found in `replies`, however few its detail names.
+    fn selection_causes(&mut self, replies: &[documents::SelectionReply]) {
+        for code in replies.iter().flat_map(|r| &r.causes) {
+            self.cause(code);
+        }
+    }
+
     fn cause_if_complete(&mut self, code: &'static str, from: Duration, to: Duration) {
         let r = self.results.last_mut().expect("just reported");
         r.pending_causes.push((code, from, to));
@@ -1822,7 +1829,7 @@ impl Ctx<'_> {
     }
 }
 
-/// J4 and L5 each require a well-formed error with a particular code.
+/// J4, L1 and L5 each require a well-formed error with a particular code.
 fn unexpected_reply(m: &Message, expected: i64) -> Option<String> {
     answer_problem(m).or_else(|| match &m.kind {
         Kind::Response { outcome: Outcome::Error { code: Some(code), .. }, .. } if *code == expected => None,
@@ -2519,23 +2526,9 @@ async fn pre_initialize(ctx: &mut Ctx<'_>) {
     let replied = reply.map(|r| format!("a notification sent before initialize got a reply: {r}"));
     match &request {
         Ok(m) => {
-            let mut problems = Vec::new();
-            if let Some(why) = answer_problem(m) {
-                problems.push(format!("got {why} instead of ServerNotInitialized"));
-            } else {
-                match &m.kind {
-                    Kind::Response {
-                        outcome: Outcome::Error { code: Some(codes::SERVER_NOT_INITIALIZED), .. },
-                        ..
-                    } => {}
-                    Kind::Response { outcome, .. } => {
-                        problems.push(format!("got {} instead of ServerNotInitialized", describe_outcome(outcome)))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            problems.extend(replied);
-            if problems.is_empty() {
+            let wrong = unexpected_reply(m, codes::SERVER_NOT_INITIALIZED)
+                .map(|why| format!("got {why} instead of ServerNotInitialized"));
+            if wrong.is_none() && replied.is_none() {
                 // That the notification went unanswered rests on everything
                 // the server wrote until the answer to initialize.
                 ctx.report_judged_output("L1", notified, looked, |missed| match missed {
@@ -2548,19 +2541,32 @@ async fn pre_initialize(ctx: &mut Ctx<'_>) {
                     None => (Verdict::Pass, String::new()),
                 });
             } else {
+                let problems: Vec<_> = wrong.iter().chain(&replied).map(String::as_str).collect();
                 ctx.fail("L1", problems.join("; "));
-            }
-        }
-        // The reply was seen, whatever happened to the request.
-        Err(e) => match replied {
-            Some(replied) => ctx.fail("L1", format!("{replied}; the request got {}", describe_call_error(e, t))),
-            None => {
-                ctx.fail_call("L1", since, describe_call_error(e, t), e);
-                if let Some(r) = ctx.results.last_mut().filter(|r| !r.absent_at.is_empty()) {
-                    r.absent_at = vec![(since, waited)];
+                if wrong.is_some() {
+                    ctx.cause("wrong-response");
                 }
             }
-        },
+        }
+        Err(e) => {
+            let why = describe_call_error(e, t);
+            if let Some(reply) = &replied {
+                // The notification reply stands even if the request's
+                // answer might have been missed or the write failed.
+                ctx.fail("L1", format!("{reply}; the request got {why}"));
+                if matches!(e, CallError::Wait(_)) {
+                    ctx.cause_if_complete("unanswered", since, waited);
+                }
+            } else if matches!(e, CallError::Wait(_)) {
+                ctx.fail_absent_between("L1", since, waited, why);
+                ctx.cause("unanswered");
+            } else {
+                ctx.report("L1", Verdict::Error, why);
+            }
+        }
+    }
+    if replied.is_some() {
+        ctx.cause("notification-reply");
     }
     // Leave politely so the server isn't killed mid-thought.
     if init.is_ok() {
@@ -2745,11 +2751,20 @@ async fn wrong_params(ctx: &mut Ctx<'_>) -> bool {
                 format!("{method} with wrongly typed params: {}", describe_call_error(&error, t)),
                 &error,
             );
+            if let CallError::Wait(reason) = error {
+                // An exit status can lag behind a closed pipe. Conversely,
+                // a child may keep stdout open after the server exits.
+                // On timeout only check for an already available status.
+                let grace = if reason == WaitError::Closed { ctx.cfg.exit_timeout } else { Duration::ZERO };
+                let exited = ctx.s.wait_exit(Instant::now() + grace).await.is_some();
+                ctx.cause(if exited { "params:server-exit" } else { "params:unanswered" });
+            }
             return true;
         }
     };
     if let Some(why) = envelope_problem(&response) {
         ctx.fail("R2", format!("{method} returned a malformed response instead of an error: {why}"));
+        ctx.cause("params:malformed-response");
         return true;
     }
     let error = match &response.kind {
@@ -2767,6 +2782,7 @@ async fn wrong_params(ctx: &mut Ctx<'_>) -> bool {
                     session::preview(value.to_string().as_bytes())
                 ),
             );
+            ctx.cause("params:unexpected-result");
             return true;
         }
         _ => unreachable!("a well-formed response has a result or an integer error code"),
@@ -2776,12 +2792,21 @@ async fn wrong_params(ctx: &mut Ctx<'_>) -> bool {
         Ok(()) => {
             ctx.pass_with("R2", format!("{method} ({capability}) returned {error}; a plain request was answered"))
         }
-        Err(StepFailure::Exited { why, window: Some((since, waited)) }) => {
-            ctx.fail_absent_between("R2", since, waited, format!("{method} returned {error}; {why}"))
+        Err(StepFailure::Exited { why, window }) => {
+            let detail = format!("{method} returned {error}; {why}");
+            if let Some((since, waited)) = window {
+                ctx.fail_absent_between("R2", since, waited, detail);
+            } else {
+                ctx.fail("R2", detail);
+            }
+            ctx.cause("probe:server-exit");
         }
-        Err(StepFailure::Exited { why, window: None }) => ctx.fail("R2", format!("{method} returned {error}; {why}")),
         Err(StepFailure::Unanswered { detail, since }) => {
             ctx.fail_absent("R2", since, format!("{method} returned {error}; {detail}"));
+            // back_in_step_result already waited on a closed pipe. Check
+            // for an exit even if a child kept the pipe open until timeout.
+            let exited = ctx.s.wait_exit(Instant::now()).await.is_some();
+            ctx.cause(if exited { "probe:server-exit" } else { "probe:unanswered" });
         }
         Err(StepFailure::Unsent(why)) => ctx.report("R2", Verdict::Error, format!("{method} returned {error}; {why}")),
     }
@@ -4408,6 +4433,7 @@ async fn documents(ctx: &mut Ctx<'_>) {
         ctx.report_judged("D6", opened_at, end, |why| {
             with_notes(documents::judge_d6(&selection, why.or(undelivered_selection.as_deref())))
         });
+        ctx.selection_causes(&selection);
     }
 }
 
@@ -7270,6 +7296,7 @@ fn judge_extended(ctx: &mut Ctx<'_>, ext: &mut Extended, asked: &[StepRequest], 
     ctx.report_judged("D2", opened_at, end, |why| documents::judge_d2(&ext.docs, &ext.published, why));
     if asked.iter().any(|a| a.method == SELECTION_RANGE) {
         ctx.report_judged("D6", opened_at, end, |why| documents::judge_d6(&ext.selection, why));
+        ctx.selection_causes(&ext.selection);
     }
     // Each publish D2 fails, by the case it was read in.
     let seen = documents::d2_each(&ext.docs, &ext.published);

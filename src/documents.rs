@@ -13,6 +13,7 @@
 use crate::checks::Verdict;
 use crate::text::{self, ContentChange, Encoding, Found, FoundKind, Position, PositionStatus, Range};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// The lines of document A, LF only, with a final newline after the last.
@@ -955,6 +956,9 @@ pub struct SelectionReply {
     pub entries: usize,
     /// The failures, described.
     pub failures: Vec<String>,
+    /// The distinct causes of `failures`, as stable codes: `entry-count`,
+    /// `position-outside` and `parent-containment`.
+    pub causes: BTreeSet<&'static str>,
     /// Entries that are not objects, have no `range`, or carry a `parent`
     /// that isn't an object: a type error for a later check, not judged here.
     pub malformed: usize,
@@ -968,6 +972,13 @@ pub struct SelectionReply {
     /// Replies whose containment wasn't judged because a text they may
     /// describe is one lspcheck no longer keeps (their entry count was).
     pub evicted: usize,
+}
+
+impl SelectionReply {
+    fn fail(&mut self, cause: &'static str, detail: String) {
+        self.causes.insert(cause);
+        self.failures.push(detail);
+    }
 }
 
 /// The `positions` of a `textDocument/selectionRange` request's params.
@@ -1070,7 +1081,7 @@ fn judge_chain(
             if let Some(p) = position {
                 match contains_in_any(texts, encoding, rng, Range { start: p, end: p }) {
                     Some(true) => r.compared += 1,
-                    Some(false) => r.failures.push(format!(
+                    Some(false) => r.fail("position-outside", format!(
                         "selectionRange at version {version}, entry {entry_idx}: range {} doesn't contain the position ({}, {}){}",
                         fmt_range(rng),
                         p.line,
@@ -1092,12 +1103,15 @@ fn judge_chain(
         // The parent's range must contain the child's.
         match contains_in_any(texts, encoding, parent_range, rng) {
             Some(true) => r.compared += 1,
-            Some(false) => r.failures.push(format!(
-                "selectionRange at version {version}, entry {entry_idx}: parent {} doesn't contain {}{}",
-                fmt_range(parent_range),
-                fmt_range(rng),
-                wrong_split_hint(texts, encoding, parent_range, rng)
-            )),
+            Some(false) => r.fail(
+                "parent-containment",
+                format!(
+                    "selectionRange at version {version}, entry {entry_idx}: parent {} doesn't contain {}{}",
+                    fmt_range(parent_range),
+                    fmt_range(rng),
+                    wrong_split_hint(texts, encoding, parent_range, rng)
+                ),
+            ),
             None => r.no_line += 1,
         }
         current = parent;
@@ -1148,11 +1162,10 @@ fn judge_selection(
     let entries = result.as_array()?;
     let mut r = SelectionReply::default();
     if entries.len() != positions.len() {
-        r.failures.push(format!(
-            "selectionRange at version {version}: {} entries for {} positions",
-            entries.len(),
-            positions.len()
-        ));
+        r.fail(
+            "entry-count",
+            format!("selectionRange at version {version}: {} entries for {} positions", entries.len(), positions.len()),
+        );
     }
     let Some(texts) = texts else {
         r.evicted += 1;
@@ -2715,6 +2728,36 @@ mod tests {
         assert_eq!(v, Verdict::Fail, "{d}");
         assert!(d.starts_with("5 selectionRange finding(s):"), "{d}");
         assert!(d.contains("; and 2 more"), "{d}");
+    }
+
+    #[test]
+    fn d6_records_a_cause_for_each_kind_of_failure() {
+        let positions = sel_positions(&[(0, 6)]);
+        let causes = |texts: Option<&[&str]>, result: Value| {
+            let r = judge_selection(texts, Encoding::Utf16, "41", &positions, &result).unwrap();
+            assert_eq!(r.causes.is_empty(), r.failures.is_empty(), "{r:?}");
+            Vec::from_iter(r.causes)
+        };
+        let text: Option<&[&str]> = Some(&["hello world\n"]);
+        let word = || rng(0, 6, 0, 11);
+        assert!(causes(text, serde_json::json!([entry(word(), None)])).is_empty());
+        assert_eq!(causes(text, serde_json::json!([])), ["entry-count"]);
+        assert_eq!(causes(text, serde_json::json!([entry(rng(0, 0, 0, 5), None)])), ["position-outside"]);
+        let inside = entry(word(), Some(entry(rng(0, 7, 0, 10), None)));
+        assert_eq!(causes(text, serde_json::json!([inside])), ["parent-containment"]);
+        // One reply can fail in every way, and an entry without a position
+        // still has its parents judged.
+        let outside = entry(rng(0, 0, 0, 5), None);
+        assert_eq!(
+            causes(text, serde_json::json!([outside, inside])),
+            ["entry-count", "parent-containment", "position-outside"]
+        );
+        // What isn't judged gives no cause: malformed entries, a line the
+        // text doesn't have, and containment in a text no longer kept.
+        assert!(causes(text, serde_json::json!([{}])).is_empty());
+        assert!(causes(text, serde_json::json!([entry(rng(9, 0, 9, 1), None)])).is_empty());
+        assert!(causes(None, serde_json::json!([outside])).is_empty());
+        assert_eq!(causes(None, serde_json::json!([outside, inside])), ["entry-count"]);
     }
 
     #[test]
