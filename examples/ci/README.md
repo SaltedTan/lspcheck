@@ -1,9 +1,9 @@
 # Compare a pull request with a reviewed baseline
 
-[compare.yml](compare.yml) runs lspcheck v0.11.0 against a server built from the proposed merge.
+[compare.yml](compare.yml) runs lspcheck v0.12.0 against a server built from the proposed merge.
 It reads a [portable baseline](../../docs/portable-baselines.md) from the pull request's base commit.
 Editing `baseline.json` in the pull request doesn't change what the job compares against.
-For J4, L5 and R1 failure causes, [upgrade to v0.12.0](#upgrade-to-v0120).
+If you already run v0.11.0, follow the [upgrade steps](#upgrade-to-v0120).
 
 The example uses a Rust binary named `server` that takes `--stdio`. For another server, change the build
 step and the command after `--` in both the workflow and the reference run below.
@@ -12,8 +12,8 @@ step and the command after `--` in both the workflow and the reference run below
 
 1. On a trusted checkout of the reference commit, [install](../../README.md#install) the Linux x86-64
    release pinned in [compare.yml](compare.yml). Verify the archive against the
-   [release checksums](https://github.com/SaltedTan/lspcheck/releases/download/v0.11.0/SHA256SUMS)
-   and check that `lspcheck --version` prints `lspcheck 0.11.0`.
+   [release checksums](https://github.com/SaltedTan/lspcheck/releases/download/v0.12.0/SHA256SUMS)
+   and check that `lspcheck --version` prints `lspcheck 0.12.0`.
 2. Build and run the reference server from the repository root. Keep the full reports private.
 
    ```sh
@@ -53,6 +53,12 @@ summary lists `textDocument/completion` as a new cause and the job exits 1. If t
 advertising completion, the summary shows [lost method coverage](../../docs/regression-comparison.md#k1-method-coverage).
 If K1 still passes on other methods, the change in coverage alone won't fail the job.
 
+Likewise, if a server that returned the wrong error for malformed JSON now exits instead, the
+summary lists `server-exit` as a new R1 failure. R1 is a `POLICY` check, so the job exits 1
+because the workflow uses `--strict`. See
+[failure causes](../../docs/regression-comparison.md#failure-causes) for the codes each check
+records.
+
 To check the setup, introduce a known fault in a test branch. Confirm that the summary identifies
 the failing check even if you also replace the candidate's copy of `baseline.json`.
 The candidate build and test share a runner with the comparison. Treat the workflow as a regression
@@ -67,17 +73,14 @@ In v0.12.0, `lspcheck compare` exits 2 if you give it a v0.11.0 portable baselin
 reads the file from the base commit, so use two pull requests to keep comparisons running during
 the upgrade.
 
-1. **Add the new baseline.** On a trusted checkout of the reference commit, install v0.12.0 and
-   verify the Linux x86-64 archive against the [v0.12.0 checksums](https://github.com/SaltedTan/lspcheck/releases/download/v0.12.0/SHA256SUMS).
-   Confirm `lspcheck --version` prints `lspcheck 0.12.0`. Follow [steps 2–4](#set-up-the-first-comparison)
-   with that binary. Review the [failure causes](../../docs/regression-comparison.md#failure-causes),
-   including any J4, L5 and R1 failures. Save the exported file at the repository root under a new
-   name such as `baseline-0.12.0.json`. Merge only that file into the target branch. Leave the
-   existing baseline and workflow in place.
-2. **Switch the workflow.** Set `LSPCHECK_VERSION` to `0.12.0`, `LSPCHECK_SHA256` to the digest for
-   `lspcheck-0.12.0-x86_64-unknown-linux-musl.tar.gz` from the same checksums, and `LSPCHECK_BASELINE`
-   to the new filename. Keep your build and server commands. Check the comparison summary before
-   removing the old baseline.
+1. **Add the new baseline.** Follow [steps 1–4](#set-up-the-first-comparison) with v0.12.0, and
+   review the [failure causes](../../docs/regression-comparison.md#failure-causes), including any
+   J4, L5 and R1 failures. Save the exported file at the repository root under a new name, such as
+   `baseline-0.12.0.json`. Merge only that file into the target branch. Leave the existing baseline
+   and workflow in place.
+2. **Switch the workflow.** Copy `LSPCHECK_VERSION` and `LSPCHECK_SHA256` from [compare.yml](compare.yml)
+   and set `LSPCHECK_BASELINE` to the new filename. Keep your build and server commands. Check the
+   comparison summary before removing the old baseline.
 
 ## Upgrade to portable baselines
 

@@ -65,8 +65,8 @@ cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.12.0
 ### In CI
 
 The [GitHub Actions example](examples/ci/README.md) compares a pull request with a reviewed portable
-baseline from its base commit. Both CI examples pin v0.11.0. To use the new J4, L5 and R1 causes,
-[add a fresh baseline before upgrading the comparison workflow to v0.12.0](examples/ci/README.md#upgrade-to-v0120).
+baseline from its base commit. If you use v0.11.0,
+[add a fresh baseline before switching the workflow](examples/ci/README.md#upgrade-to-v0120).
 
 To check a server directly on x86-64 Linux, pin a version and its checksum as shown below. The
 [changelog](CHANGELOG.md) lists changes to the checks. The job fails when a `MUST` check fails
@@ -76,8 +76,8 @@ To check a server directly on x86-64 Linux, pin a version and its checksum as sh
 ```yaml
 - name: Check the language server with lspcheck
   env:
-    LSPCHECK_VERSION: 0.11.0
-    LSPCHECK_SHA256: 3765c3213872e400c0f564c0a50166cea32239d7ce654853160933acd23fffca
+    LSPCHECK_VERSION: 0.12.0
+    LSPCHECK_SHA256: 3ba745cd257f855385a561711aba5f4da01f0efb5dd2417cf9e9b9cfd1bed7d3
   run: |
     name=lspcheck-$LSPCHECK_VERSION-x86_64-unknown-linux-musl
     curl -fsSLO "https://github.com/SaltedTan/lspcheck/releases/download/v$LSPCHECK_VERSION/$name.tar.gz"

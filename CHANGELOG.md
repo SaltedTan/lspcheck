@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Documentation
+
+- The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
+  now pin v0.12.0. The guide shows how to read a new R1 failure cause with `--strict` and points
+  the upgrade steps to the pinned workflow.
+
 ## 0.12.0 (2026-12-29)
 
 A language server that returned the wrong error for malformed JSON might start exiting instead.
