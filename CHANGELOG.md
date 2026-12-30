@@ -16,6 +16,12 @@ are ready to rerun the reference server and export a new baseline with the next 
   with `--strict`. The verdict rules are unchanged. Rerun the reference server and export a fresh
   portable baseline to record the new codes.
 
+### Changed
+
+- When a check first fails, `lspcheck compare` now shows its recorded causes in the terminal,
+  Markdown and JSON. For example, a J2 regression can tell you the server replied twice.
+  A repeated failure still shows only additional causes. Exit codes are unchanged.
+
 ### Documentation
 
 - The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)

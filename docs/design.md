@@ -36,7 +36,8 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D6, L1 and R2 in both formats.
+The development build adds causes for D6, L1 and R2 in both formats. Comparisons show the
+recorded causes when a check first fails and any additional causes when it fails again.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
@@ -867,8 +868,10 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   versions, check IDs, bases and mutation plans. It matches verdicts by ID and reports new failures,
   fixes and lost coverage in report order. Its exit status counts only new failures and blocks incomplete
   comparisons. The terminal, [`--json` and `--markdown`](regression-comparison.md#saving-a-comparison)
-  share one classification of every ID. The comparison JSON has its own schema. The server report schema
-  and the stock-server matrix's exact comparison stay independent of this command.
+  share one classification of every ID. For a first failure they show all recorded causes.
+  For a repeated failure they show only codes absent from the baseline when both runs recorded causes.
+  The comparison JSON has its own schema. The server report schema and the stock-server matrix's
+  exact comparison stay independent of this command.
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.

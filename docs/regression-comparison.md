@@ -25,11 +25,12 @@ stderr reflects the different fault arguments.
 ```console
 $ target/debug/lspcheck compare before.json after.json
 warning: server command differs
-REGRESSION   J2   MUST    PASS -> FAIL
+REGRESSION   J2   MUST    PASS -> FAIL (duplicate-reply)
 FIXED        L3   POLICY  FAIL -> PASS
 1 regression, 1 fixed, 1 unchanged
 ```
 
+The development build shows why J2 failed. Here the server answered one request twice.
 If the reviewed baseline already had the J2 failure and nothing else changed, the comparison would count
 it as a known failure and exit 0, even with `--strict`. For checks that record [failure causes](#failure-causes),
 the comparison also looks for violations the baseline didn't record.
@@ -40,7 +41,7 @@ To share the reference without the command, profile path or diagnostics, export 
 $ target/debug/lspcheck baseline before.json --output baseline.json
 3 checks, accepted failures: L3
 $ target/debug/lspcheck compare baseline.json after.json
-REGRESSION   J2   MUST    PASS -> FAIL
+REGRESSION   J2   MUST    PASS -> FAIL (duplicate-reply)
 FIXED        L3   POLICY  FAIL -> PASS
 1 regression, 1 fixed, 1 unchanged
 ```
@@ -286,7 +287,7 @@ The [worked example](#worked-example) produces this document.
   "incomplete_runs": [],
   "counts": {"regression": 1, "fixed": 1, "unchanged": 1},
   "results": [
-    {"id": "J2", "basis": "MUST", "before": "pass", "after": "fail", "change": "regression"},
+    {"id": "J2", "basis": "MUST", "before": "pass", "after": "fail", "change": "regression", "new_causes": ["duplicate-reply"]},
     {"id": "L3", "basis": "POLICY", "before": "fail", "after": "pass", "change": "fixed"},
     {"id": "L4", "basis": "MUST", "before": "pass", "after": "pass", "change": "unchanged"}
   ]
@@ -305,7 +306,9 @@ The [worked example](#worked-example) produces this document.
 - `results` includes every ID in current order, then removed IDs in baseline order. An absent verdict
   is JSON `null`. Each `change` follows the [verdict rules](#verdict-rules) and is one of `regression`,
   `new-failure`, `fixed`, `known-failure`, `error`, `lost`, `removed`, `gained`, `added`, `changed` or `unchanged`.
-  A `new-failure` on a check that already failed includes `new_causes`, a sorted list of the additional codes.
+  For a `regression` or `new-failure`, `new_causes` lists the recorded codes in sorted order. If the
+  baseline already failed, it lists only the additional codes. If the baseline never judged the
+  check, the codes describe the current failure without establishing when it began.
   K1 can include sorted `gained_methods` and `lost_methods` lists. Empty lists are omitted.
   `counts` uses the same names and omits zeros.
 

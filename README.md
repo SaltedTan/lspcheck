@@ -108,11 +108,14 @@ Use `--strict` to include new `SHOULD` and `POLICY` failures too. A new
 [failure cause](docs/regression-comparison.md#failure-causes) counts even when the check already failed.
 Version 0.12.0 tracks causes for J2, J4, J5, K1, K2, L5 and R1.
 
-The [development build](CONTRIBUTING.md#run-your-first-check) also tracks D6, L1 and R2.
-For example, if a server used to return too few selection ranges and now returns a parent range
-that excludes its child, `compare` flags a new D6 failure and exits 1. If the server used to accept
-invalid parameters and now exits, `compare` reports a new R2 failure. Use `--strict` to make that
-`POLICY` failure affect the exit status.
+The [development build](CONTRIBUTING.md#run-your-first-check) shows recorded causes when a check
+[first fails](docs/regression-comparison.md#worked-example). For example, `duplicate-reply` on J2
+means the server answered the same request twice.
+
+It also tracks D6, L1 and R2. If a server used to return too few selection ranges and now returns
+a parent range that excludes its child, `compare` flags a new D6 failure and exits 1.
+If the server used to accept invalid parameters and now exits, `compare` reports a new R2 failure.
+Use `--strict` to make that `POLICY` failure affect the exit status.
 
 Since v0.11.0, K1 tracks failures by method. If an advertised completion request starts returning
 `MethodNotFound`, CI catches it even when hover already failed K1. If the server stops advertising
