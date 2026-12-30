@@ -1,9 +1,9 @@
 # Example profiles
 
-Small, self-contained [profiles](../../README.md#profiles) for widely used language servers. Each writes a tiny
-project into the workspace with inline `[workspace.files]` and names one of its files in `[document]`, with positions
-on real identifiers, so [K1](../../docs/design.md#capabilities-and-robustness) asks the server about code it
-understands.
+Choose a profile and install the tools in its row. Save the **raw TOML file** in your current
+directory. Each [profile](../../docs/profiles.md) includes a tiny project and positions on real
+identifiers, so [K1](../../docs/design.md#capabilities-and-robustness) can ask about code the
+server understands. For example, after saving `gopls.toml`, run `lspcheck --profile gopls.toml --only K1`.
 
 | Profile | Server | Needs on `PATH` |
 |---|---|---|
@@ -32,6 +32,9 @@ lemminx 0.11 (native binary) and taplo 0.10.0. Verdicts were stable across repea
 at end of input it sometimes exits between writing a frame's header and its body. This is a race in the server,
 so its framing verdict can vary between runs.
 
+From the root of a clone of this repository, use the profile's path. The second command
+overrides the profile's server command to test a particular binary.
+
 ```sh
 lspcheck --profile examples/profiles/gopls.toml --only K1
 lspcheck --profile examples/profiles/gopls.toml -- ~/go/bin/gopls serve   # another binary
@@ -41,8 +44,8 @@ lspcheck --profile examples/profiles/gopls.toml -- ~/go/bin/gopls serve   # anot
 
 The [JSON profile](vscode-json-language-server.toml) is a small one to copy. It has the three
 parts every catalogue profile needs: how to start the server, a tiny project for it to open, and
-the document K1 asks about. The [profile reference](../../README.md#profiles) describes every
-field; this is the order to fill them in.
+the document K1 asks about. See the [profile reference](../../docs/profiles.md#field-reference)
+for all supported fields.
 
 1. **Choose the stdio command.** `[server].command` is the command that makes the server speak
    LSP over stdin and stdout, as an array with one argument per string. Check the server's own

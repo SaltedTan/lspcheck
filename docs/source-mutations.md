@@ -404,7 +404,7 @@ or `settle_timeout` over `"5m"`, an empty fragment or one longer than the growth
 string escape that isn't one character, and seed files without a language id (`language_id`, else `[document]`'s).
 A lexicon key left out keeps the default lexicon's value, so `keywords = [...]` alone adds keywords to the default;
 a key that is given replaces the default's value, so `identifier_chars = "-"` drops `_` (write `"-_"` to keep it).
-`requests` are asked in K1's order whatever the profile's. Durations use the [profile syntax](../README.md#profiles).
+`requests` are asked in K1's order whatever the profile's. Durations use the [profile syntax](profiles.md#field-reference).
 A seed chosen at random is below 2^53, so it survives any JSON reader and fits a TOML integer.
 
 `--mutation-seed N` and `--mutation-cases N` require `--mutate` and override the profile's values. `--mutate` resolves
