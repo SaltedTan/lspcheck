@@ -275,10 +275,20 @@ The [design](docs/design.md) explains the checks and the [stock-server matrix](c
 tests them against real servers.
 
 The examples above use [v0.12.0](https://github.com/SaltedTan/lspcheck/tree/v0.12.0).
-In the [development build](CHANGELOG.md#unreleased), run `lspcheck` without arguments for
-examples. Add [`--brief`](docs/running-checks.md#reports-and-transcripts) to a server run
-to see failures, errors and totals. Pair it with `--json report.json` to save every result.
-If the server can't start, look for the cause above the check counts.
+The [development build](CHANGELOG.md#unreleased) includes the example profiles and a guide
+to each check. Try these commands in an empty directory with basedpyright on your `PATH`.
+
+```sh
+lspcheck profile list
+lspcheck profile show basedpyright > basedpyright.toml
+# Review the profile before running its server command.
+lspcheck --profile basedpyright.toml --brief --progress
+lspcheck explain L1
+```
+
+[`--progress`](docs/running-checks.md#reports-and-transcripts) shows which scenario is running.
+`--brief` keeps failures, errors and totals in the terminal. Add `--json report.json` to save every
+result. If the server can't start, look for the cause above the check counts.
 
 The development build also supports
 [confirming repeat runs](docs/portable-baselines.md#confirm-repeat-runs),

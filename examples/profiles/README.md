@@ -5,6 +5,10 @@ directory. Each [profile](../../docs/profiles.md) includes a tiny project and po
 identifiers, so [K1](../../docs/design.md#capabilities-and-robustness) can ask about code the
 server understands. For example, after saving `gopls.toml`, run `lspcheck --profile gopls.toml --only K1`.
 
+With the [development build](../../CHANGELOG.md#unreleased), use `lspcheck profile list` to
+find a bundled example and `lspcheck profile show gopls` to inspect its TOML offline.
+See [how to save a profile](../../docs/profiles.md#use-an-example).
+
 | Profile | Server | Needs on `PATH` |
 |---|---|---|
 | [gopls.toml](gopls.toml) | `gopls serve` | `gopls`, `go` |
@@ -83,10 +87,11 @@ for all supported fields.
    counts vary with the server version, so it is the verdict and the absence of MethodNotFound
    that tell you the profile exercises the server.
 
-Adding a profile to this catalogue means adding the `.toml` file and a row to the table above.
-It does not require adding the server to CI: the
-[stock-server matrix](../../ci/stock-servers/README.md) runs only some of these profiles, against
-pinned server releases, and joining it is a separate change.
+Add the `.toml` file and a row to the table above. Insert the profile name without its extension
+in alphabetical order in [`PROFILES`](../../src/bundled_profiles.rs).
+Run `cargo test --locked --bin lspcheck bundled_profiles` to check that the binary includes every example.
+Adding a server to the [stock-server matrix](../../ci/stock-servers/README.md) is a separate,
+optional change. The matrix runs a subset of profiles against pinned server releases.
 
 The 12 profiles the stock-server matrix runs also have a `[mutation]` section for the experimental
 [seeded source mutation](../../docs/source-mutations.md) scenario, which is used only with `--mutate` and changes

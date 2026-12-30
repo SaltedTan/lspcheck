@@ -2880,6 +2880,120 @@ fn cli_workspace_error_identifies_the_common_temporary_directory() {
 }
 
 #[test]
+fn cli_guidance_profiles_work_outside_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let lookup = |args: &[&str]| output_with_watchdog(Command::new(LSPCHECK).args(args).current_dir(dir.path()));
+    let list = lookup(&["profile", "list"]);
+    assert!(list.status.success() && list.stderr.is_empty());
+    assert!(String::from_utf8(list.stdout).unwrap().lines().any(|line| line == "gopls"));
+
+    // A matching local file must never override the embedded example.
+    let path = dir.path().join("gopls.toml");
+    std::fs::write(&path, "local profile").unwrap();
+    let shown = lookup(&["profile", "show", "gopls"]);
+    assert!(shown.status.success() && shown.stderr.is_empty());
+    assert_eq!(shown.stdout, include_bytes!("../examples/profiles/gopls.toml"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "local profile");
+    let bad = lookup(&["profile", "show", "./gopls.toml"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty() && String::from_utf8_lossy(&bad.stderr).contains("lspcheck profile list"));
+
+    // The output is a complete, reusable profile. Override the server so
+    // this test needs neither Go nor gopls.
+    std::fs::write(dir.path().join("example.toml"), shown.stdout).unwrap();
+    let r = run_command(&["--profile", "example.toml", "--only", "K1"], &[STANDIN], Some(dir.path()));
+    assert_eq!(r.status, 0, "{}", r.stdout);
+    expect(&r, "K1", "pass");
+}
+
+#[test]
+fn cli_guidance_explain_uses_the_catalogue_and_rejects_unknown_ids() {
+    let out = output_with_watchdog(Command::new(LSPCHECK).args(["explain", "L4"]));
+    assert!(out.status.success() && out.stderr.is_empty());
+    let text = String::from_utf8(out.stdout).unwrap();
+    let check = lspcheck::checks::info("L4");
+    assert!(text.contains(check.title) && text.contains(&lspcheck::checks::spec_url(check)), "{text}");
+    assert!(text.contains("lspcheck --only L4") && text.contains("MethodNotFound"), "{text}");
+    let bad = output_with_watchdog(Command::new(LSPCHECK).args(["explain", "L404"]));
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(bad.stdout.is_empty() && String::from_utf8_lossy(&bad.stderr).contains("lspcheck list"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_guidance_redirect_failures_exit_two() {
+    // Keep the watchdog's own capture files open. Redirect only the child.
+    for (redirect, args) in [
+        (r#"exec "$@" >/dev/full"#, &["profile", "show", "gopls"][..]),
+        (r#"exec "$@" 2>/dev/full"#, &["explain", "unknown"]),
+        (r#"exec "$@" 2>/dev/full"#, &["profile", "show", "unknown"]),
+    ] {
+        let out = output_with_watchdog(Command::new("sh").args(["-c", redirect, "sh", LSPCHECK]).args(args));
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn cli_guidance_progress_counts_only_attempted_scenarios_and_preserves_reports() {
+    let (path, _keep) = profile("[allow]\nskip = [{ id = \"L7\", reason = \"covered elsewhere\" }]\n");
+    let mut args = vec!["--profile", path.to_str().unwrap(), "--only", "L3,L4,L6,L7,M1", "--strict", "--brief"];
+    let dir = tempfile::tempdir().unwrap();
+    let server = [STANDIN, "--fault", "reinitialize"];
+    let run_once = |args: &[&str]| run_command_in(args, &server, None, dir.path().join("transcripts"));
+    let quiet = run_once(&args);
+    assert!(quiet.stderr.is_empty(), "{}", quiet.stderr);
+    args.push("--progress");
+    let live = run_once(&args);
+    assert_eq!(live.status, 1, "{}", live.stdout);
+    assert_eq!(live.status, quiet.status);
+    assert_eq!(live.report, quiet.report);
+    assert_eq!(live.stdout, quiet.stdout);
+    assert_eq!(
+        live.stderr.lines().collect::<Vec<_>>(),
+        ["lspcheck: [1/2] running lifecycle", "lspcheck: [2/2] running after-initialize"]
+    );
+    let skipped = run(&[], &["--only", "M1", "--progress"]);
+    expect(&skipped, "M1", "skip");
+    assert!(skipped.stderr.is_empty(), "{}", skipped.stderr);
+}
+
+#[test]
+fn cli_guidance_progress_follows_cross_cutting_and_mutation_selection() {
+    use lspcheck::checks::{MUTATION, SCENARIOS};
+    // A launch attempt still counts, even though no transcript is written.
+    let cross = run_command(&["--only", "F1", "--progress"], &["lspcheck-no-such-server"], None);
+    assert_eq!(cross.status, 2);
+    let scenarios: Vec<_> = SCENARIOS.iter().filter(|s| s.name != MUTATION).collect();
+    assert_eq!(cross.stderr.lines().count(), scenarios.len());
+    for (i, (line, s)) in cross.stderr.lines().zip(&scenarios).enumerate() {
+        assert_eq!(line, format!("lspcheck: [{}/{}] running {}", i + 1, scenarios.len(), s.name));
+    }
+
+    // K1 asks about a mutation even if no M check is selected.
+    let (path, _keep) = profile(MUTATION_PROFILE);
+    let r = run(
+        &[],
+        &[
+            "--profile",
+            path.to_str().unwrap(),
+            "--progress",
+            "--only",
+            "K1",
+            "--mutate",
+            "--mutation-seed",
+            "17",
+            "--mutation-cases",
+            "1",
+        ],
+    );
+    assert_eq!(r.status, 0, "{}", r.stdout);
+    assert_eq!(
+        r.stderr.lines().collect::<Vec<_>>(),
+        ["lspcheck: [1/2] running capabilities", "lspcheck: [2/2] running mutation"]
+    );
+}
+
+#[test]
 fn cli_one_startup_problem_keeps_all_verdicts_and_the_os_error() {
     let missing = "lspcheck-test-missing-language-server";
     let full = run_command(&[], &[missing], None);
