@@ -339,6 +339,9 @@ fn the_clean_standin_passes_every_check() {
     expect(&r, "R3", "pass");
     expect(&r, "R2", "pass");
     expect(&r, "R4", "pass");
+    for id in ["F1", "L6", "L7", "R4"] {
+        assert!(result_row(&r, id).get("causes").is_none());
+    }
     assert_eq!(r.status, 0, "{}", r.stdout);
     assert_eq!(r.verdicts.len(), lspcheck::checks::CATALOGUE.len());
     // Without a profile, the report says so and the header doesn't mention one.
@@ -879,6 +882,7 @@ fn stdout_output_outside_frames_fails_f1_in_any_scenario() {
     only_fails(&r, &["F1"]);
     assert_eq!(r.status, 1, "F1 is a MUST check");
     assert!(r.stdout.contains("standin starting"), "{}", r.stdout);
+    assert_eq!(result_row(&r, "F1")["causes"], serde_json::json!(["stray-bytes"]));
     // Only the pre-initialize scenario sees this one.
     let r = fault("preinit-banner");
     only_fails(&r, &["F1"]);
@@ -1028,6 +1032,7 @@ fn a_header_section_the_server_cuts_short_itself_fails_f1() {
     // before lspcheck signals it.
     let r = fault("half-header-on-exit");
     expect(&r, "F1", "fail");
+    assert_eq!(result_row(&r, "F1")["causes"], serde_json::json!(["bad-header"]));
     assert!(r.stdout.contains("the stream ended inside a header section"), "{}", r.stdout);
     for (id, v) in &r.verdicts {
         if id != "F1" {
@@ -1045,6 +1050,7 @@ fn a_header_section_the_server_ends_its_stream_after_loses_no_output() {
     // missed output since a request (K1, J3) pass.
     let r = fault("header-only-on-exit");
     only_fails_unread(&r, &["F1"]);
+    assert_eq!(result_row(&r, "F1")["causes"], serde_json::json!(["truncated-body"]));
     assert!(r.stdout.contains("stream ended 0 bytes into a 52-byte body"), "{}", r.stdout);
 }
 
@@ -1054,6 +1060,7 @@ fn a_header_section_the_server_ends_its_stream_after_loses_no_output() {
 fn a_frame_cut_short_by_stopping_a_leftover_doesnt_fail_f1() {
     let r = fault("half-frame-in-leftover");
     expect(&r, "F1", "error");
+    assert!(result_row(&r, "F1").get("causes").is_none());
     assert!(r.stdout.contains("so it may have cut the frame short: 17 of 52 body bytes came"), "{}", r.stdout);
     expect(&r, "L9", "fail");
     for (id, v) in &r.verdicts {
@@ -1222,6 +1229,8 @@ fn a_server_lost_on_the_f2_probe_doesnt_fail_what_follows() {
     expect(&r, "J1", "not-exercised");
     expect(&r, "J6", "fail");
     expect(&r, "R4", "fail");
+    // Only the first string id was delivered before the server exited.
+    assert_eq!(result_row(&r, "R4")["causes"], serde_json::json!(["empty-string"]));
     assert!(r.stdout.contains("the part that splits multibyte characters wasn't run"), "{}", r.stdout);
     assert!(r.stdout.contains("the server exited with status 2"), "{}", r.stdout);
     assert!(r.verdicts.iter().all(|(id, v)| v != "fail" || matches!(id.as_str(), "J6" | "R4")), "{}", r.stdout);
@@ -1542,6 +1551,7 @@ fn a_string_id_answered_as_a_number_fails_j1() {
     // own id, so J6 fails too; R4 also checks the numeric-looking string id.
     only_fails(&r, &["J1", "J6", "R4"]);
     expect(&r, "R4", "fail");
+    assert_eq!(result_row(&r, "R4")["causes"], serde_json::json!(["numeric-string"]));
     assert!(r.stdout.contains("where lspcheck sent"), "{}", r.stdout);
 }
 
@@ -1655,6 +1665,7 @@ fn r4_lists_only_ids_whose_waits_were_read_in_full() {
         "{r4}"
     );
     assert!(r4.contains("inspection limit (--max-frame-mib)"), "{r4}");
+    assert_eq!(result_row(&r, "R4")["causes"], serde_json::json!(["min-integer", "minus-one"]));
 }
 
 #[test]
@@ -2052,6 +2063,9 @@ fn unfinished_output_makes_exit_timeouts_inconclusive_after_cleanup() {
     let r = run(&["--fault", "inflated-on-exit"], &["--only", "L6,L7"]);
     expect(&r, "L6", "error");
     expect(&r, "L7", "error");
+    for id in ["L6", "L7"] {
+        assert!(result_row(&r, id).get("causes").is_none());
+    }
     assert!(r.stdout.contains("so it may be waiting on lspcheck"), "{}", r.stdout);
 }
 
@@ -2418,7 +2432,11 @@ fn an_exit_before_exit_was_sent_leaves_l7_not_exercised() {
 
 #[test]
 fn a_wrong_exit_status_fails_l6_and_l7() {
-    only_fails(&fault("exit-status"), &["L6", "L7"]);
+    let r = fault("exit-status");
+    only_fails(&r, &["L6", "L7"]);
+    for id in ["L6", "L7"] {
+        assert_eq!(result_row(&r, id)["causes"], serde_json::json!(["wrong-status"]));
+    }
 }
 
 #[test]
@@ -2426,6 +2444,9 @@ fn ignoring_exit_fails_l6_and_l7() {
     let r = fault("ignore-exit");
     expect(&r, "L6", "fail");
     expect(&r, "L7", "fail");
+    for id in ["L6", "L7"] {
+        assert_eq!(result_row(&r, id)["causes"], serde_json::json!(["still-running"]));
+    }
     // It still exits when its input ends, so its cleanup was tested there.
     expect(&r, "L8", "pass");
     expect(&r, "L9", "pass");
@@ -6172,6 +6193,39 @@ fn compare_checks_all_causes_even_when_the_first_was_known() {
     let (status, out, _) = compare_reports(&both.report, &one.report, &["--strict"]);
     assert_eq!(status, 0);
     assert_eq!(out, "1 known failure\n");
+}
+
+#[test]
+fn compare_f1_includes_problems_beyond_the_first_in_each_scenario() {
+    let before = run(&["--fault", "stdout-banner"], &["--only", "F1"]);
+    let after = run(
+        &["--fault", "stdout-banner", "--fault", "bad-bodies", "--fault", "header-only-on-exit"],
+        &["--only", "F1"],
+    );
+    assert_eq!(
+        result_row(&after, "F1")["causes"],
+        serde_json::json!(["invalid-json", "stray-bytes", "truncated-body"])
+    );
+    let compact = serde_json::from_str(&portable(&before.report).0).unwrap();
+    for reference in [&before.report, &compact] {
+        let (status, out, err) = compare_reports(reference, &after.report, &[]);
+        assert_eq!(status, 1, "{out}\n{err}");
+        assert!(out.contains("(new: invalid-json, truncated-body)"), "{out}");
+        assert!(!out.contains("standin starting"), "{out}");
+    }
+    assert_eq!(compare_reports(&after.report, &before.report, &["--strict"]).0, 0);
+}
+
+#[test]
+fn compare_exit_checks_distinguish_wrong_status_from_still_running() {
+    for id in ["L6", "L7"] {
+        new_probe_failure(id, "exit-status", "ignore-exit", "still-running", 0);
+    }
+}
+
+#[test]
+fn compare_r4_catches_a_different_unanswered_id() {
+    new_probe_failure("R4", "exit-on-string-id", "mangles-odd-ids", "non-ascii-string", 0);
 }
 
 #[test]

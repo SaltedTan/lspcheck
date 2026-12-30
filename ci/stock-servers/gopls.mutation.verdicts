@@ -30,8 +30,8 @@ C1 pass
 C2 pass
 C3 pass
 # gopls publishes diagnostics for only some versions of a changed document. In the mutation scenario its only
-# informative D1 positions are in the publish for case 3's version 10: D1 passes when that publish is read
-# before the next version is sent, and is not-exercised when gopls publishes nothing for that version. Both
+# informative D1 positions are in the publish for case 3's version 10. D1 passes when that publish is read,
+# even just after version 11 is sent, and is not-exercised when gopls publishes nothing for version 10. Both
 # verdicts are right for what lspcheck saw, and LSP doesn't require a publish for every version. Seen in one of
 # four local runs of 10 cases, the one under load (2026-11-15).
 D1 pass|not-exercised

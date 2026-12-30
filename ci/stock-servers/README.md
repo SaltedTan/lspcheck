@@ -23,7 +23,9 @@ comment above it that says what the race is and where it was seen. Four are know
 [gopls](gopls.verdicts) sometimes exits mid-frame, [lua-language-server](lua-language-server.verdicts) sometimes
 publishes stale diagnostics within lspcheck's wait, [rust-analyzer](rust-analyzer.verdicts) exits without stopping its
 sysroot `rustc`, which can outlive lspcheck's grace for descendants, and [gopls](gopls.mutation.verdicts) sometimes
-publishes diagnostics for only some of the mutation scenario's versions.
+publishes diagnostics for only some of the mutation scenario's versions. See the
+[gopls investigation](../../docs/comparison-inputs.md#why-gopls-results-vary) for the difference
+between an allowed stock verdict and a run that can be saved as a portable baseline.
 
 The workflow owns the pinned release versions and SHA-256 digests; the `.verdicts` files own the expected results.
 Server releases and Go are pinned, but rust-analyzer's project toolchain and basedpyright's Node come from the runner

@@ -110,9 +110,9 @@ its `workspace/configuration` requests and passes too. Its row was measured afte
 non-ASCII text before it) are in one `publishDiagnostics` for version 10 (case 3), at `(9,31)`. In the quiet runs gopls
 published it 30 to 60 ms after reading version 10, before lspcheck sent version 11 (the step's requests had all been
 answered). Under load it published nothing for version 10 before version 11 arrived, then published for version 11.
-LSP doesn't require a publish for every version, and lspcheck's edits and requests are the same in every run; what
-differs is whether gopls's diagnostics finish before the next change. No output was missed. This is the server's
-scheduling, not lspcheck's timing, so the matrix would need `D1 pass|not-exercised` for gopls, citing this run. The
+LSP doesn't require a publish for every version. No output was missed. The matrix allows
+`D1 pass|not-exercised` for gopls. In a [later run](comparison-inputs.md#why-gopls-results-vary),
+diagnostics labelled with version 10 arrived just after the next change and D1 still passed. The
 other servers' informative positions are in replies to requests, and were the same in all four runs (ruff 2,
 zls 9, terraform-ls 4, lua-language-server 2, clangd 10, rust-analyzer 8).
 

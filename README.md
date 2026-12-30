@@ -112,12 +112,13 @@ The [development build](CONTRIBUTING.md#run-your-first-check) shows recorded cau
 [first fails](docs/regression-comparison.md#worked-example). For example, `duplicate-reply` on J2
 means the server answered the same request twice.
 
-It also tracks D4, D6, L1, L3, L4 and R2. For example, a server might start exiting immediately
+It also tracks D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4. A server might start exiting immediately
 after a valid `shutdown` reply. Even if L4 already failed because the old server gave a wrong reply,
 `compare` flags the new cause (`premature-exit`) and exits 1. If lspcheck can't determine whether
 the process exited after a valid reply, L4 and L6 report `ERROR`.
 
-For a `POLICY` check such as D4, use `--strict` to make a new failure affect the exit status.
+If the server used to exit with the wrong status and now stays running, L6 or L7 records
+`still-running`. With `--strict`, that change also exits 1.
 The [server upgrade examples](docs/comparison-inputs.md#method-coverage-and-document-requests)
 show what happens when a request about a closed document goes unanswered.
 
@@ -426,8 +427,12 @@ directly, such as a wrong result, stays `FAIL`. The same happens when some of th
 and when lspcheck couldn't finish writing to a server that stopped reading its input: a request lspcheck couldn't
 deliver gives `ERROR`, never `FAIL`. A header section longer than 1 MiB also stops inspection, and so does stdout
 still open (held by a process lspcheck couldn't stop) when lspcheck stops waiting for its end, 10 s after stopping the
-server's processes. A header section the server follows with no body before ending stdout itself fails F1, but
-loses nothing a check looks for: a message would have been in the body.
+server's processes.
+
+If the server closes stdout after a complete header and before sending any of the promised body, F1 fails.
+Checks that need to inspect every frame, such as J5, can report `ERROR`. Checks looking for a missing reply
+can still judge it because the frame contained no message. See the [gopls example](docs/comparison-inputs.md#why-gopls-results-vary).
+
 When lspcheck sees stdout end inside a frame (its header section or its body) only after it has begun stopping the
 server's processes, it may have cut that frame short itself, so F1 is `ERROR`, not `FAIL`. Stopping a server that is
 still running at the end of a scenario begins with closing its stdin, before any signal. Closing stdin to test L8 isn't
