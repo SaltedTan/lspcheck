@@ -139,6 +139,7 @@ the bug or establish that the previous one was fixed.
 
 | Check | What a code identifies |
 | --- | --- |
+| D4 (development build) | The prefix identifies the request about a closed file (`closed`), a file on disk that was never opened (`disk`), a nonexistent file (`missing`), or the final plain request (`plain`). The suffix is `unanswered` or `server-lost`. |
 | D6 (development build) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J4 (since v0.12.0) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
@@ -146,9 +147,18 @@ the bug or establish that the previous one was fixed.
 | K1 (since v0.11.0) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
 | L1 (development build) | Before `initialize`, a request got a reply other than a well-formed `ServerNotInitialized` error (`wrong-response`) or went `unanswered`. A reply to the notification (`notification-reply`) can occur alone or alongside either request failure. |
+| L3 (development build) | The second `initialize` got a result or a malformed error (`initialize:wrong-response`), went unanswered (`initialize:unanswered`), or got a valid error but the next plain request went unanswered (`probe:unanswered`). |
+| L4 (development build) | The server gave a wrong `shutdown` reply (`wrong-response`), left it `unanswered`, or gave a valid reply and exited before the client sent `exit` (`premature-exit`). |
 | L5 (since v0.12.0) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
 | R1 (since v0.12.0) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
 | R2 (development build) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
+
+For example, if a request about a closed file times out while the server keeps running with
+its output open, D4 records `closed:unanswered`. If lspcheck sees the process exit or its output
+close after `didClose`, D4 records `closed:server-lost` whether the write succeeded or failed.
+A closed pipe alone cannot establish a process exit.
+[Compare real server versions](comparison-inputs.md#method-coverage-and-document-requests) to
+see an example of a D4 regression.
 
 Suppose a server used to return a result for a request with invalid parameters. It now exits
 before answering. Both runs fail R2. With reports from the development build, `compare --strict`
@@ -163,12 +173,12 @@ If the server sends a valid error and then exits before answering the follow-up 
 code is `probe:server-exit`.
 
 R1 can record both a wrong response and a loss of service. Ignoring the malformed body and answering
-the next request is allowed. For J4, L1, L5, R1 and R2, a missing reply counts only if lspcheck
-delivered the request and could inspect the whole wait. R1 and R2 can also establish a server exit
-before the follow-up request could be written. A closed pipe alone does not establish an exit.
+the next request is allowed. A missing reply counts only if lspcheck delivered the request
+and could inspect the whole wait. R1 and R2 can also establish a server exit before the follow-up
+request could be written.
 
-A new cause on a `MUST` check such as D6 fails CI by default. New L1, L5, R1 and R2 causes appear
-in the summary by default and affect the exit status with `--strict`.
+A new cause on a `MUST` check such as L4 or D6 fails CI by default. New D4, L1, L3, L5, R1 and R2
+causes appear in the summary by default and affect the exit status with `--strict`.
 
 When both verdicts are `FAIL`, any cause absent from the baseline counts as one **new failure** for
 that check. If every current cause was already present, the failure is **known**, even if some
@@ -199,6 +209,21 @@ the comparison exits 0 even with `--strict`.
 CHANGED      K1   MUST    PASS -> PASS (lost coverage: textDocument/completion)
 1 changed
 ```
+
+To block this change in CI, use `--require-k1-coverage` (development build). Both runs must
+record at least one method, and K1 must judge every baseline method again. Gaining another
+method cannot make up for losing completion. A full report or a portable baseline works.
+
+```console
+$ lspcheck compare --require-k1-coverage baseline.json current.json
+INCOMPLETE  current run did not recheck every K1 method in the baseline
+CHANGED      K1   MUST    PASS -> PASS (lost coverage: textDocument/completion)
+1 changed
+```
+
+This example exits 2. The requirement also catches a missing K1 row, a skipped K1 check or an
+older report without method evidence. Use it alongside `--strict` to check both coverage and
+new failures of any basis. A new `MUST` failure still takes priority and exits 1.
 
 The `methods` array on K1 lists each method once, in sorted order. A method counts when the
 capabilities scenario judged at least one answer, including an error. Unsent and unanswered requests
@@ -252,8 +277,8 @@ Invalid or incompatible input exits 2 with a diagnostic and no verdict summary. 
 the command shows all findings, identifies any incomplete run and uses the first matching rule below.
 
 1. Exit **1** for a regression or new failure of a `MUST` check.
-2. Exit **2** for any current error, lost or removed check, incomplete mutation run, or a report on either
-   side with no `PASS` or `FAIL` at all.
+2. Exit **2** for any current error, lost or removed check, incomplete mutation run, unmet
+   [K1 coverage requirement](#k1-method-coverage), or a report on either side with no `PASS` or `FAIL` at all.
 3. With `--strict`, exit **1** for a regression or new failure of a `SHOULD` or `POLICY` check.
 4. Otherwise exit **0**. New `SHOULD` and `POLICY` failures still appear in the output.
 
@@ -297,7 +322,10 @@ The [worked example](#worked-example) produces this document.
 - `strict` records whether you passed `--strict`. `status` is the [comparison's exit status](#exit-status).
   An incomplete comparison can still have status 1 when a new `MUST` failure takes precedence.
 - `incomplete` is true for current errors, lost or removed checks or any entry in `incomplete_runs`.
-  Each entry gives a `side` (`baseline` or `current`) and a `reason` (`no-verdicts` or `mutation-stopped`).
+  Each entry gives a `side` (`baseline` or `current`) and a `reason`, such as `no-verdicts` or `mutation-stopped`.
+- With `--require-k1-coverage`, the comparison includes `"require_k1_coverage": true`. A missing or empty
+  method list gives `no-k1-methods` on the affected side. A nonempty current list missing a baseline
+  method gives `lost-k1-methods`. The check's `change` and the method lists still describe what happened.
 - `warnings` lists changed fields by name, such as `server`, `profile`, `host` or `inputs.mutation.steps`.
   The code `inputs` means the settings couldn't be compared. The code `causes` means a repeated
   failure has causes only in the current report. The code `l9-allowlist` means L9 changed

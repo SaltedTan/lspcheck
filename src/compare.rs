@@ -99,6 +99,17 @@ fn k1_method(name: &str) -> bool {
 // names and methods from the K1 table or K2 model, never report prose.
 fn valid_cause(id: &str, code: &str) -> bool {
     match id {
+        "D4" => matches!(
+            code,
+            "closed:unanswered"
+                | "closed:server-lost"
+                | "disk:unanswered"
+                | "disk:server-lost"
+                | "missing:unanswered"
+                | "missing:server-lost"
+                | "plain:unanswered"
+                | "plain:server-lost"
+        ),
         "D6" => matches!(code, "entry-count" | "position-outside" | "parent-containment"),
         "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
         "J4" => {
@@ -131,6 +142,8 @@ fn valid_cause(id: &str, code: &str) -> bool {
             _ => false,
         },
         "L1" => matches!(code, "wrong-response" | "unanswered" | "notification-reply"),
+        "L3" => matches!(code, "initialize:wrong-response" | "initialize:unanswered" | "probe:unanswered"),
+        "L4" => matches!(code, "wrong-response" | "unanswered" | "premature-exit"),
         "L5" => matches!(code, "wrong-response" | "unanswered"),
         "R1" => matches!(code, "wrong-response" | "server-exit" | "unanswered"),
         "R2" => matches!(
@@ -155,7 +168,8 @@ impl Row {
             return false;
         }
         // Each request has one outcome. L1 and R1 can also have an
-        // independent violation. R2 only probes after a valid error.
+        // independent violation. R2 only probes after a valid error, and
+        // D4, L3 and L4 stop at their first failure.
         let has = |code: &str| self.causes.iter().any(|c| c == code);
         match self.id.as_str() {
             "J4" => {
@@ -163,7 +177,7 @@ impl Row {
                     || has("dollar:wrong-response") && has("dollar:unanswered"))
             }
             "L1" => !(has("wrong-response") && has("unanswered")),
-            "L5" | "R2" => self.causes.len() == 1,
+            "D4" | "L3" | "L4" | "L5" | "R2" => self.causes.len() == 1,
             "R1" => !(has("server-exit") && has("unanswered")),
             _ => true,
         }
@@ -378,6 +392,8 @@ impl Warning {
 enum Reason {
     NoVerdicts,
     MutationStopped,
+    NoK1Methods,
+    LostK1Methods,
 }
 
 #[derive(Serialize)]
@@ -391,6 +407,8 @@ impl fmt::Display for IncompleteRun {
         let reason = match self.reason {
             Reason::NoVerdicts => "has no PASS or FAIL verdicts",
             Reason::MutationStopped => "mutation run stopped early",
+            Reason::NoK1Methods => "has no recorded K1 methods",
+            Reason::LostK1Methods => "run did not recheck every K1 method in the baseline",
         };
         write!(f, "{} {reason}", self.side)
     }
@@ -468,12 +486,21 @@ fn difference(current: &[String], prior: &[String]) -> Vec<String> {
     current.iter().filter(|s| !prior.contains(s)).cloned().collect()
 }
 
+/// Optional CI requirements. Neither changes the underlying check verdicts.
+#[derive(Default, Serialize)]
+pub struct Options {
+    pub strict: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_k1_coverage: bool,
+}
+
 /// The comparison document. Only validated IDs and fixed vocabulary cross
 /// this boundary. In particular, never copy a report's free-form details.
 #[derive(Serialize)]
 pub struct Comparison {
     schema: &'static str,
-    strict: bool,
+    #[serde(flatten)]
+    options: Options,
     pub status: i32,
     incomplete: bool,
     warnings: Vec<Warning>,
@@ -519,7 +546,12 @@ impl Comparison {
     }
 
     pub fn markdown(&self) -> String {
-        let mode = if self.strict { " (strict)" } else { "" };
+        let mode = match (self.options.strict, self.options.require_k1_coverage) {
+            (false, false) => "",
+            (true, false) => " (strict)",
+            (false, true) => " (K1 coverage required)",
+            (true, true) => " (strict, K1 coverage required)",
+        };
         let mut out = format!("## lspcheck comparison{mode}\n\n**Exit {}** · {}\n", self.status, self.totals());
         if self.incomplete {
             out.push_str("\n**Coverage is incomplete.**\n");
@@ -554,7 +586,7 @@ impl Comparison {
     }
 }
 
-fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparison, String> {
+fn compare_with_options(baseline: &Report, current: &Report, options: Options) -> Result<Comparison, String> {
     let old = baseline.index().map_err(|e| format!("baseline: {e}"))?;
     let new = current.index().map_err(|e| format!("current: {e}"))?;
     if baseline.lspcheck != current.lspcheck {
@@ -581,15 +613,17 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
     inputs::warnings(baseline.inputs.as_ref(), current.inputs.as_ref(), l9_changed, &mut warnings);
 
     let mut incomplete_runs = Vec::new();
-    for (side, report) in [("baseline", baseline), ("current", current)] {
+    for (side, report, rows) in [("baseline", baseline, &old), ("current", current, &new)] {
         if !report.has_verdict() {
             incomplete_runs.push(IncompleteRun { side, reason: Reason::NoVerdicts });
         }
         if report.interrupted() {
             incomplete_runs.push(IncompleteRun { side, reason: Reason::MutationStopped });
         }
+        if options.require_k1_coverage && rows.get("K1").and_then(|r| r.methods.as_ref()).is_none_or(Vec::is_empty) {
+            incomplete_runs.push(IncompleteRun { side, reason: Reason::NoK1Methods });
+        }
     }
-    let mut incomplete = !incomplete_runs.is_empty();
     let mut results = Vec::new();
     let mut must_failed = false;
     let mut missing_baseline_causes = false;
@@ -636,32 +670,40 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
             && let Some((prior, current)) = before.zip(after)
         {
             finding.compare_methods(prior, current, &mut warnings);
+            // Keep the verdict transition. An empty or missing method list
+            // already has its own reason above.
+            if options.require_k1_coverage
+                && !finding.lost_methods.is_empty()
+                && current.methods.as_ref().is_some_and(|methods| !methods.is_empty())
+            {
+                incomplete_runs.push(IncompleteRun { side: "current", reason: Reason::LostK1Methods });
+            }
         }
         *counts.entry(finding.change).or_insert(0) += 1;
-        match finding.change {
-            Change::Regression | Change::NewFailure => must_failed |= row.basis == Basis::Must,
-            Change::Error | Change::Lost | Change::Removed => incomplete = true,
-            _ => {}
+        if matches!(finding.change, Change::Regression | Change::NewFailure) {
+            must_failed |= row.basis == Basis::Must;
         }
         results.push(finding);
     }
     if missing_baseline_causes {
         warnings.push(Warning::Causes);
     }
+    let incomplete = !incomplete_runs.is_empty()
+        || [Change::Error, Change::Lost, Change::Removed].iter().any(|change| counts.contains_key(change));
     let failed = counts.contains_key(&Change::Regression) || counts.contains_key(&Change::NewFailure);
     // Match report::exit_code's precedence, counting only new failures.
     let status = if must_failed {
         1
     } else if incomplete {
         2
-    } else if strict && failed {
+    } else if options.strict && failed {
         1
     } else {
         0
     };
     Ok(Comparison {
         schema: "lspcheck-comparison-v1",
-        strict,
+        options,
         status,
         incomplete,
         warnings,
@@ -681,11 +723,21 @@ fn read(path: &Path) -> Result<String, String> {
 /// Read both inputs before emitting any comparison, even if only the last
 /// row is incompatible. Only the reference may be a portable baseline.
 pub fn files(baseline: &Path, current: &Path, strict: bool) -> Result<Comparison, String> {
+    files_with_options(baseline, current, Options { strict, ..Options::default() })
+}
+
+/// Compare the same inputs as [`files`] with an explicit coverage policy.
+pub fn files_with_options(baseline: &Path, current: &Path, options: Options) -> Result<Comparison, String> {
     let baseline = read(baseline).and_then(|s| baseline::reference(&s)).map_err(|e| format!("baseline: {e}"))?;
     let current = read(current)
         .and_then(|s| if baseline.schema == SCHEMA { Report::parse(&s) } else { baseline::full_report(&s) })
         .map_err(|e| format!("current: {e}"))?;
-    compare(&baseline, &current, strict)
+    compare_with_options(&baseline, &current, options)
+}
+
+#[cfg(test)]
+fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparison, String> {
+    compare_with_options(baseline, current, Options { strict, ..Options::default() })
 }
 
 #[cfg(test)]
@@ -832,6 +884,11 @@ mod tests {
             report.index().map(|_| ())
         };
         for (id, verdict, codes) in [
+            ("D4", Fail, json!(["closed:unanswered", "plain:unanswered"])),
+            ("D4", Fail, json!(["disk:unanswered", "disk:server-lost"])),
+            ("D4", Fail, json!(["private:unanswered"])),
+            ("D4", Fail, json!(["closed:server-exit"])),
+            ("D4", Verdict::Error, json!(["closed:server-lost"])),
             ("D6", Fail, json!(["entry-count", "private"])),
             ("J2", Pass, json!(["unsent-id"])),
             ("J2", Fail, json!([])),
@@ -852,6 +909,13 @@ mod tests {
             ("K2", Fail, json!(["result:textDocument/hover\nprivate"])),
             ("L1", Fail, json!(["wrong-response", "unanswered"])),
             ("L1", Fail, json!(["server-exit"])),
+            ("L3", Fail, json!(["initialize:unanswered", "probe:unanswered"])),
+            ("L3", Fail, json!(["probe:wrong-response"])),
+            ("L3", Fail, json!(["unanswered\nprivate"])),
+            ("L3", Pass, json!(["probe:unanswered"])),
+            ("L4", Fail, json!(["wrong-response", "premature-exit"])),
+            ("L4", Fail, json!(["server-exit"])),
+            ("L4", Verdict::Error, json!(["unanswered"])),
             ("L5", Fail, json!(["server-exit"])),
             ("L5", Fail, json!(["wrong-response", "unanswered"])),
             ("R1", Fail, json!(["server-exit", "unanswered"])),
@@ -862,6 +926,17 @@ mod tests {
             ("F1", Fail, json!(["unsent-id"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
+        }
+        for request in ["closed", "disk", "missing", "plain"] {
+            for what in ["unanswered", "server-lost"] {
+                read("D4", Fail, json!([format!("{request}:{what}")])).unwrap();
+            }
+        }
+        for code in ["initialize:wrong-response", "initialize:unanswered", "probe:unanswered"] {
+            read("L3", Fail, json!([code])).unwrap();
+        }
+        for code in ["wrong-response", "unanswered", "premature-exit"] {
+            read("L4", Fail, json!([code])).unwrap();
         }
         read("D6", Fail, json!(["entry-count", "position-outside", "parent-containment"])).unwrap();
         read("J4", Fail, json!(["plain:unanswered", "dollar:wrong-response"])).unwrap();
@@ -901,6 +976,35 @@ mod tests {
             }
             for text in [result.terminal(), result.markdown()] {
                 assert!(text.contains(completion) && text.contains(rename), "{text}");
+            }
+            let options = Options { strict: true, require_k1_coverage: true };
+            let required = compare_with_options(&before, &current, options).unwrap();
+            assert!(required.incomplete);
+            assert_eq!(required.status, if new_failure { 1 } else { 2 });
+            assert_eq!(&json!(required)["results"][0], row);
+        }
+    }
+
+    #[test]
+    fn required_k1_coverage_needs_evidence_on_both_sides() {
+        let mut covered = report(&[("K1", Pass), ("L4", Pass)]);
+        covered.results[0].0.methods = Some(vec!["textDocument/hover".into()]);
+        let mut empty = report(&[("K1", NotExercised), ("L4", Pass)]);
+        empty.results[0].0.methods = Some(vec![]);
+        for missing in [
+            report(&[("L4", Pass)]),
+            report(&[("K1", Pass), ("L4", Pass)]), // legacy report
+            report(&[("K1", Skip), ("L4", Pass)]),
+            report(&[("K1", Verdict::Error), ("L4", Pass)]),
+            empty,
+        ] {
+            for (a, b, side) in [(&missing, &covered, "baseline"), (&covered, &missing, "current")] {
+                let options = Options { strict: false, require_k1_coverage: true };
+                let result = compare_with_options(a, b, options).unwrap();
+                assert_eq!(result.status, 2);
+                assert!(result.incomplete);
+                assert_eq!(json!(result)["incomplete_runs"], json!([{"side":side, "reason":"no-k1-methods"}]));
+                assert!(result.terminal().contains(&format!("{side} has no recorded K1 methods")));
             }
         }
     }

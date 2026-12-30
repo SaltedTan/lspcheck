@@ -40,6 +40,50 @@ Those 38 reports gave 476 comparisons. The only changes were D4 on Ruff and D1 o
 JSON and Markdown agreed with the recorded verdicts. The comparisons share reports, so these counts
 cannot estimate how often a server will vary.
 
+## Method coverage and document requests
+
+K1 can pass on both releases even when it judges fewer methods. For example, with the
+[ZLS profile](../examples/profiles/zls.toml), ZLS 0.16.0 and 0.17.1 advertised workspace symbol
+search and 0.15.0 didn't. Comparing 0.16.0 against a 0.15.0 baseline shows a gain. Reverse
+the comparison and it exits 0 even with `--strict`. With
+[`--require-k1-coverage`](regression-comparison.md#k1-method-coverage) it exits 2.
+
+```console
+$ lspcheck compare --require-k1-coverage zls-0.16.0.json zls-0.15.0.json
+INCOMPLETE  current run did not recheck every K1 method in the baseline
+CHANGED      K1   MUST    PASS -> PASS (lost coverage: workspace/symbol)
+5 known failures, 1 changed, 36 unchanged
+```
+
+Two other examples show why it helps to check the individual rows.
+
+- **LemMinX** from vscode-xml 0.31.0 added `textDocument/inlayHint` and
+  `textDocument/semanticTokens/full` to K1's coverage compared with 0.29.2. D3 went from
+  `PASS` to `N/E`. The newer server returned no formatting edits for the changed document
+  with non-ASCII text, so D3 lacked a position that would test the encoding. That loss alone
+  exits 2. In reverse, D3 gains coverage and only `--require-k1-coverage` blocks the two lost methods.
+- **Ruff** 0.14.0 and 0.15.0 left the request about the closed file unanswered for 30 seconds
+  (`closed:unanswered`). D4 passed on 0.16.0 and 0.17.4. Comparing 0.15.0 to 0.16.0 shows
+  a fix. In reverse, the regression exits 1 with `--strict`. These samples don't identify
+  the first release with the fix.
+
+For comparison, the verdicts, failure causes and K1 methods stayed the same for
+Marksman 2025-11-25 and 2026-12-18, lua-language-server 3.18.0 and 3.19.4, Texlab 5.23.1 and
+5.26.0, and terraform-ls 0.36.0 and 0.39.1.
+
+### Repeat the comparisons
+
+We used the development build (`0.13.0-dev`) on Linux x86-64. Select the release through
+`PATH` and run each version twice with the matching example profile and a fresh output path.
+Use the [command above](#repeating-the-release-checks) without mutation. For Ruff, add
+`--only D4,K1,L3,L4`. Keep the same lspcheck binary for both sides.
+
+Compare every pair of distinct reports for the same server in both directions, including
+repeat runs of the same version. Run `compare` with its defaults, with `--strict`, with
+`--require-k1-coverage` and with both flags.
+Across 34 reports and 1,168 comparisons, full reports and portable baselines agreed on the
+findings and exit status. Two runs per version can miss intermittent changes.
+
 ## What the comparison can verify
 
 The [settings recorded in each report](regression-comparison.md#run-settings) let the comparison

@@ -45,7 +45,7 @@ accept the regression.
 Each row keeps the catalogue ID, basis and verdict. A failure on a check that records
 [cause codes](regression-comparison.md#failure-causes) also keeps a sorted list of distinct codes.
 Version 0.12.0 records codes for J2, J4, J5, K1, K2, L5 and R1. The development build also
-records D6, L1 and R2. A reviewed duplicate reply looks like this.
+records D4, D6, L1, L3, L4 and R2. A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
@@ -72,6 +72,8 @@ hashes of private values because a digest can confirm a guess about a short valu
 - Use the same lspcheck binary to run, export and compare. A different version in the reference
   report at export or in the portable baseline at comparison makes the command exit 2.
   Rerun the reference server after an upgrade or if a failure lacks the required cause codes.
+  This can also happen between development builds labelled `0.13.0-dev`. For example, an older
+  baseline with an L3 failure needs a fresh run to identify which request failed.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a
   `request:workspace/configuration` violation. Only the server sends that request, so a

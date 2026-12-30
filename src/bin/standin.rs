@@ -73,6 +73,7 @@ const FAULTS: &[(&str, &str)] = &[
     ),
     ("exit-on-reinitialize", "exit on a second initialize"),
     ("ignore-reinitialize", "never answer a second initialize"),
+    ("silent-after-reinitialize", "reject a second initialize, then stop answering anything"),
     ("post-shutdown-results", "answer requests after shutdown normally"),
     ("post-shutdown-error-no-message", "answer a request after shutdown with InvalidRequest and no message"),
     ("ignore-eof", "keep running when stdin ends"),
@@ -189,6 +190,7 @@ const FAULTS: &[(&str, &str)] = &[
     ("shutdown-error-no-message", "answer shutdown with an error that has a code but no message"),
     ("shutdown-error-wide-code", "answer shutdown with an error whose code, 2147483648, is outside LSP's integers"),
     ("shutdown-method-not-found", "answer shutdown with MethodNotFound (-32601)"),
+    ("ignore-shutdown", "never answer shutdown, and stay running"),
     ("exit-on-shutdown", "exit right after replying to shutdown"),
     ("crash-after-shutdown", "answer shutdown, then exit without replying to the next request"),
     (
@@ -620,6 +622,12 @@ const FAULTS: &[(&str, &str)] = &[
     ("big-frame-on-open", "after publishing diagnostics for an opened document, send a 2 MiB log message"),
     ("ignore-unopened", "never answer a request about a document that isn't open"),
     ("stop-after-unopened", "stop answering anything after a request about a document that isn't open"),
+    ("exit-on-unopened", "exit on a request about a document that isn't open"),
+    ("exit-on-missing", "exit on a request about missing.txt"),
+    ("exit-on-probe", "exit when lspcheck/probe arrives"),
+    ("exit-on-close-holding-pipes", "exit on closing doc.txt and leave a child holding stdin and stdout open"),
+    ("ignore-missing", "never answer a request about missing.txt"),
+    ("stop-after-missing", "answer a request about missing.txt, then stop answering anything"),
     ("unopened-error", "lawful: answer a request about a document that isn't open with InvalidParams"),
     ("closed-from-disk", "lawful: answer requests about closed documents from the file on disk"),
     (
@@ -1226,6 +1234,9 @@ fn main() {
             if method == "textDocument/didClose"
                 && let Some(uri) = msg.pointer("/params/textDocument/uri").and_then(Value::as_str)
             {
+                if fault("exit-on-close-holding-pipes") && uri.ends_with("/doc.txt") {
+                    exit_with_pipes(5, true);
+                }
                 if fault("exit-on-close") && uri.ends_with("/doc.txt") {
                     // Closed first, so a request lspcheck hasn't yet written
                     // can't be, and nothing written can be read.
@@ -1856,12 +1867,30 @@ fn main() {
                     | "textDocument/documentHighlight"
                     | "textDocument/selectionRange"
             ) && msg.pointer("/params/textDocument/uri").and_then(Value::as_str).is_some_and(|u| !docs.contains_key(u));
+        if unopened && fault("exit-on-unopened") {
+            std::process::exit(5);
+        }
         if unopened && fault("ignore-unopened") {
             continue;
         }
         if unopened && fault("stop-after-unopened") {
             no_more_answers = true;
             continue;
+        }
+        if unopened
+            && msg
+                .pointer("/params/textDocument/uri")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.ends_with("/missing.txt"))
+        {
+            if fault("exit-on-missing") {
+                std::process::exit(5);
+            }
+            if fault("ignore-missing") {
+                continue;
+            }
+            // This request is still answered, below.
+            no_more_answers = fault("stop-after-missing");
         }
         if unopened && fault("unopened-error") {
             out.frame(&err(&id, -32602, "document not open"));
@@ -1899,6 +1928,7 @@ fn main() {
                 reply["error"]["code"] = json!(1i64 << 31);
             }
             out.frame(&reply);
+            no_more_answers = fault("silent-after-reinitialize");
             continue;
         }
         if method == "initialize" {
@@ -2288,7 +2318,7 @@ fn main() {
         }
         if wrong_param_types(&method, msg.get("params").unwrap_or(&Value::Null)) {
             if fault("dies-on-wrong-params") {
-                exit_on_wrong_params(fault("hold-wrong-params-pipes"));
+                exit_with_pipes(2, fault("hold-wrong-params-pipes"));
             }
             if fault("silent-on-wrong-params") {
                 continue;
@@ -2348,7 +2378,7 @@ fn main() {
         }
         if method == "lspcheck/probe" && std::mem::take(&mut after_wrong_params) {
             if fault("dies-on-probe-after-wrong-params") {
-                exit_on_wrong_params(fault("hold-wrong-params-pipes"));
+                exit_with_pipes(2, fault("hold-wrong-params-pipes"));
             }
             if fault("silent-on-probe-after-wrong-params") {
                 continue;
@@ -2417,6 +2447,7 @@ fn main() {
             continue;
         }
         match method.as_str() {
+            "shutdown" if fault("ignore-shutdown") => {}
             "shutdown" => {
                 shut_down = true;
                 if fault("mutation-error-message") {
@@ -2711,6 +2742,7 @@ fn main() {
                 "error": {"code": "-32601", "message": "method not found"}
             })),
             m if m.starts_with("$/") && fault("ignore-dollar-request") => {}
+            "lspcheck/probe" if fault("exit-on-probe") => std::process::exit(5),
             "lspcheck/probe" if fault("slow-reader-at-startup") && !probed => {
                 probed = true;
                 let mut bytes = out.encode(&err(&id, -32601, "method not found"));
@@ -3467,12 +3499,12 @@ fn half_frame_child() {
     std::thread::sleep(std::time::Duration::from_secs(60));
 }
 
-fn exit_on_wrong_params(hold_pipes: bool) -> ! {
+fn exit_with_pipes(status: i32, hold_pipes: bool) -> ! {
     // The helper must outlive the server. It inherits both pipes after the
     // request is read and exits when lspcheck closes stdin during cleanup.
     let _helper = hold_pipes
         .then(|| Command::new(std::env::current_exe().unwrap()).args(["--reply-after-input", "[]"]).spawn().unwrap());
-    std::process::exit(2);
+    std::process::exit(status);
 }
 
 fn reply_after_input(replies: &str) {
