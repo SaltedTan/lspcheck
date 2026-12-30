@@ -6,7 +6,9 @@ Keep the full report privately so you can investigate changes.
 
 Portable baselines require lspcheck 0.10.0 or later. A baseline is tied to the version that created it.
 When [upgrading CI](../examples/ci/README.md#upgrade-to-v0120), rerun the reference server and export
-a fresh baseline before switching the workflow. Keep development baselines separate from release baselines.
+a fresh baseline before switching the workflow. A development build and the corresponding release
+have different versions. For example, a baseline from `0.13.0-dev` will also need a new reference
+run when you switch to `0.13.0`.
 
 ## Create and review a baseline
 
