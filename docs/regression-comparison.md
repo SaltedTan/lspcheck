@@ -138,24 +138,27 @@ the bug or establish that the previous one was fixed.
 
 | Check | What a code identifies |
 | --- | --- |
-| D6 (development build) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
+| D6 (since v0.13.0) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J4 (since v0.12.0) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
 | K1 (since v0.11.0) | An advertised method that returned an unexcused `MethodNotFound` (`-32601`), such as `textDocument/hover`. Repeated positions and mutation cases share one code per method. |
 | K2 | The role and LSP method, such as `result:textDocument/hover` or `notification:window/logMessage`. Two invalid fields in hover results share a code. |
-| L1 (development build) | Before `initialize`, a request got a reply other than a well-formed `ServerNotInitialized` error (`wrong-response`) or went `unanswered`. A reply to the notification (`notification-reply`) can occur alone or alongside either request failure. |
+| L1 (since v0.13.0) | Before `initialize`, a request got a reply other than a well-formed `ServerNotInitialized` error (`wrong-response`) or went `unanswered`. A reply to the notification (`notification-reply`) can occur alone or alongside either request failure. |
 | L5 (since v0.12.0) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
 | R1 (since v0.12.0) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
-| R2 (development build) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
+| R2 (since v0.13.0) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
 
-For example, suppose a server returns the wrong error for malformed JSON but keeps serving requests.
-If it starts exiting instead, `compare --strict` reports the new cause and exits 1.
+Suppose a server used to return a result for a request with invalid parameters. It now exits
+before answering. Both runs fail R2, and `compare --strict` reports the new cause and exits 1.
 
 ```console
-NEW FAILURE  R1   POLICY  FAIL -> FAIL (new: server-exit)
+NEW FAILURE  R2   POLICY  FAIL -> FAIL (new: params:server-exit)
 1 new failure
 ```
+
+If the server sends a valid error and then exits before answering the follow-up request, the
+code is `probe:server-exit`.
 
 R1 can record both a wrong response and a loss of service. Ignoring the malformed body and answering
 the next request is allowed. For J4, L1, L5, R1 and R2, a missing reply counts only if lspcheck
@@ -308,8 +311,8 @@ The [worked example](#worked-example) produces this document.
 ## Using it in CI
 
 The [GitHub Actions example](../examples/ci/README.md) builds a server from a pull request and reads
-the reviewed baseline from its base commit. To catch new causes of existing J4, L5 and R1 failures,
-[upgrade the workflow and baseline to v0.12.0](../examples/ci/README.md#upgrade-to-v0120).
+the reviewed baseline from its base commit. To catch new causes of existing D6, L1 and R2 failures,
+[upgrade the workflow and baseline to v0.13.0](../examples/ci/README.md#upgrade-to-v0130).
 
 Use a fresh output path. A usage error can leave a previous report untouched. A run that exits 1 can still
 produce a valid report with known failures. Preserve other failures, including a report the runner couldn't
