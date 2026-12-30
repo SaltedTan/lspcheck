@@ -99,6 +99,17 @@ fn k1_method(name: &str) -> bool {
 // names and methods from the K1 table or K2 model, never report prose.
 fn valid_cause(id: &str, code: &str) -> bool {
     match id {
+        "D4" => matches!(
+            code,
+            "closed:unanswered"
+                | "closed:server-lost"
+                | "disk:unanswered"
+                | "disk:server-lost"
+                | "missing:unanswered"
+                | "missing:server-lost"
+                | "plain:unanswered"
+                | "plain:server-lost"
+        ),
         "D6" => matches!(code, "entry-count" | "position-outside" | "parent-containment"),
         "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
         "J4" => {
@@ -131,6 +142,8 @@ fn valid_cause(id: &str, code: &str) -> bool {
             _ => false,
         },
         "L1" => matches!(code, "wrong-response" | "unanswered" | "notification-reply"),
+        "L3" => matches!(code, "initialize:wrong-response" | "initialize:unanswered" | "probe:unanswered"),
+        "L4" => matches!(code, "wrong-response" | "unanswered" | "premature-exit"),
         "L5" => matches!(code, "wrong-response" | "unanswered"),
         "R1" => matches!(code, "wrong-response" | "server-exit" | "unanswered"),
         "R2" => matches!(
@@ -155,7 +168,8 @@ impl Row {
             return false;
         }
         // Each request has one outcome. L1 and R1 can also have an
-        // independent violation. R2 only probes after a valid error.
+        // independent violation. R2 only probes after a valid error, and
+        // D4, L3 and L4 stop at their first failure.
         let has = |code: &str| self.causes.iter().any(|c| c == code);
         match self.id.as_str() {
             "J4" => {
@@ -163,7 +177,7 @@ impl Row {
                     || has("dollar:wrong-response") && has("dollar:unanswered"))
             }
             "L1" => !(has("wrong-response") && has("unanswered")),
-            "L5" | "R2" => self.causes.len() == 1,
+            "D4" | "L3" | "L4" | "L5" | "R2" => self.causes.len() == 1,
             "R1" => !(has("server-exit") && has("unanswered")),
             _ => true,
         }
@@ -870,6 +884,11 @@ mod tests {
             report.index().map(|_| ())
         };
         for (id, verdict, codes) in [
+            ("D4", Fail, json!(["closed:unanswered", "plain:unanswered"])),
+            ("D4", Fail, json!(["disk:unanswered", "disk:server-lost"])),
+            ("D4", Fail, json!(["private:unanswered"])),
+            ("D4", Fail, json!(["closed:server-exit"])),
+            ("D4", Verdict::Error, json!(["closed:server-lost"])),
             ("D6", Fail, json!(["entry-count", "private"])),
             ("J2", Pass, json!(["unsent-id"])),
             ("J2", Fail, json!([])),
@@ -890,6 +909,13 @@ mod tests {
             ("K2", Fail, json!(["result:textDocument/hover\nprivate"])),
             ("L1", Fail, json!(["wrong-response", "unanswered"])),
             ("L1", Fail, json!(["server-exit"])),
+            ("L3", Fail, json!(["initialize:unanswered", "probe:unanswered"])),
+            ("L3", Fail, json!(["probe:wrong-response"])),
+            ("L3", Fail, json!(["unanswered\nprivate"])),
+            ("L3", Pass, json!(["probe:unanswered"])),
+            ("L4", Fail, json!(["wrong-response", "premature-exit"])),
+            ("L4", Fail, json!(["server-exit"])),
+            ("L4", Verdict::Error, json!(["unanswered"])),
             ("L5", Fail, json!(["server-exit"])),
             ("L5", Fail, json!(["wrong-response", "unanswered"])),
             ("R1", Fail, json!(["server-exit", "unanswered"])),
@@ -900,6 +926,17 @@ mod tests {
             ("F1", Fail, json!(["unsent-id"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
+        }
+        for request in ["closed", "disk", "missing", "plain"] {
+            for what in ["unanswered", "server-lost"] {
+                read("D4", Fail, json!([format!("{request}:{what}")])).unwrap();
+            }
+        }
+        for code in ["initialize:wrong-response", "initialize:unanswered", "probe:unanswered"] {
+            read("L3", Fail, json!([code])).unwrap();
+        }
+        for code in ["wrong-response", "unanswered", "premature-exit"] {
+            read("L4", Fail, json!([code])).unwrap();
         }
         read("D6", Fail, json!(["entry-count", "position-outside", "parent-containment"])).unwrap();
         read("J4", Fail, json!(["plain:unanswered", "dollar:wrong-response"])).unwrap();

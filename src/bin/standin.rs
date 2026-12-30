@@ -73,6 +73,7 @@ const FAULTS: &[(&str, &str)] = &[
     ),
     ("exit-on-reinitialize", "exit on a second initialize"),
     ("ignore-reinitialize", "never answer a second initialize"),
+    ("silent-after-reinitialize", "reject a second initialize, then stop answering anything"),
     ("post-shutdown-results", "answer requests after shutdown normally"),
     ("post-shutdown-error-no-message", "answer a request after shutdown with InvalidRequest and no message"),
     ("ignore-eof", "keep running when stdin ends"),
@@ -89,7 +90,10 @@ const FAULTS: &[(&str, &str)] = &[
     ("silent-on-wrong-params", "ignore a request with wrongly typed params"),
     ("dies-on-probe-after-wrong-params", "exit on the first probe after rejecting wrongly typed params"),
     ("silent-on-probe-after-wrong-params", "ignore the first probe after rejecting wrongly typed params"),
-    ("hold-wrong-params-pipes", "on either wrong-params exit, leave a child holding stdin and stdout open"),
+    (
+        "hold-wrong-params-pipes",
+        "on either wrong-params exit or exit-on-close, leave a child holding stdin and stdout open",
+    ),
     ("wrong-params-other-code", "lawful: answer wrongly typed params with InternalError (-32603)"),
     ("wrong-params-null-error", "answer wrongly typed params with error null"),
     ("wrong-params-string-code", "answer wrongly typed params with a string error code"),
@@ -189,6 +193,7 @@ const FAULTS: &[(&str, &str)] = &[
     ("shutdown-error-no-message", "answer shutdown with an error that has a code but no message"),
     ("shutdown-error-wide-code", "answer shutdown with an error whose code, 2147483648, is outside LSP's integers"),
     ("shutdown-method-not-found", "answer shutdown with MethodNotFound (-32601)"),
+    ("ignore-shutdown", "never answer shutdown, and stay running"),
     ("exit-on-shutdown", "exit right after replying to shutdown"),
     ("crash-after-shutdown", "answer shutdown, then exit without replying to the next request"),
     (
@@ -620,6 +625,8 @@ const FAULTS: &[(&str, &str)] = &[
     ("big-frame-on-open", "after publishing diagnostics for an opened document, send a 2 MiB log message"),
     ("ignore-unopened", "never answer a request about a document that isn't open"),
     ("stop-after-unopened", "stop answering anything after a request about a document that isn't open"),
+    ("ignore-missing", "never answer a request about missing.txt"),
+    ("stop-after-missing", "answer a request about missing.txt, then stop answering anything"),
     ("unopened-error", "lawful: answer a request about a document that isn't open with InvalidParams"),
     ("closed-from-disk", "lawful: answer requests about closed documents from the file on disk"),
     (
@@ -1227,6 +1234,9 @@ fn main() {
                 && let Some(uri) = msg.pointer("/params/textDocument/uri").and_then(Value::as_str)
             {
                 if fault("exit-on-close") && uri.ends_with("/doc.txt") {
+                    if fault("hold-wrong-params-pipes") {
+                        exit_on_wrong_params(true);
+                    }
                     // Closed first, so a request lspcheck hasn't yet written
                     // can't be, and nothing written can be read.
                     close_stdin(input);
@@ -1863,6 +1873,18 @@ fn main() {
             no_more_answers = true;
             continue;
         }
+        if unopened
+            && msg
+                .pointer("/params/textDocument/uri")
+                .and_then(Value::as_str)
+                .is_some_and(|u| u.ends_with("/missing.txt"))
+        {
+            if fault("ignore-missing") {
+                continue;
+            }
+            // This request is still answered, below.
+            no_more_answers = fault("stop-after-missing");
+        }
         if unopened && fault("unopened-error") {
             out.frame(&err(&id, -32602, "document not open"));
             continue;
@@ -1899,6 +1921,7 @@ fn main() {
                 reply["error"]["code"] = json!(1i64 << 31);
             }
             out.frame(&reply);
+            no_more_answers = fault("silent-after-reinitialize");
             continue;
         }
         if method == "initialize" {
@@ -2417,6 +2440,7 @@ fn main() {
             continue;
         }
         match method.as_str() {
+            "shutdown" if fault("ignore-shutdown") => {}
             "shutdown" => {
                 shut_down = true;
                 if fault("mutation-error-message") {

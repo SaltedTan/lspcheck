@@ -2233,6 +2233,38 @@ fn a_second_initialize_must_get_an_error_and_leave_the_server_serving() {
 }
 
 #[test]
+fn l3_records_which_request_went_wrong() {
+    for (fault, cause) in [
+        ("reinitialize", "initialize:wrong-response"),
+        ("reinitialize-error-no-message", "initialize:wrong-response"),
+        ("reinitialize-error-wide-code", "initialize:wrong-response"),
+        ("exit-on-reinitialize", "initialize:unanswered"),
+        ("ignore-reinitialize", "initialize:unanswered"),
+        ("silent-after-reinitialize", "probe:unanswered"),
+    ] {
+        let r = run(&["--fault", fault], &["--only", "L3", "--timeout", "2"]);
+        expect(&r, "L3", "fail");
+        assert_eq!(result_row(&r, "L3")["causes"], serde_json::json!([cause]), "{fault}\n{}", r.stdout);
+    }
+}
+
+#[test]
+fn l3_records_no_cause_unless_it_fails() {
+    for (faults, verdict) in [
+        (&[][..], "pass"),
+        // No plain request was answered before either, so that isn't judged.
+        (&["--fault", "ignore-unknown-requests"], "pass"),
+        (&["--fault", "init-error"], "error"),
+        // A frame begun before the second initialize may hold its answer.
+        (&["--fault", "inflated-on-first-probe"], "error"),
+    ] {
+        let r = run(faults, &["--only", "L3", "--timeout", "2"]);
+        expect(&r, "L3", verdict);
+        assert!(result_row(&r, "L3").get("causes").is_none(), "{faults:?}\n{}", r.stdout);
+    }
+}
+
+#[test]
 fn the_workspace_uri_names_the_real_path() {
     // On macOS the temporary directory is reached through a symbolic link,
     // and on GitHub's Windows runners through a short name (RUNNER~1).
@@ -2296,6 +2328,40 @@ fn a_non_null_shutdown_result_fails_l4() {
     let r = run(&["--fault", "shutdown-error-wide-code"], &["--only", "L4"]);
     expect(&r, "L4", "fail");
     assert!(r.stdout.contains("an error code 2147483648, outside LSP's integer range"), "{}", r.stdout);
+}
+
+#[test]
+fn l4_records_how_shutdown_went_wrong() {
+    for (faults, cause) in [
+        (&["--fault", "shutdown-result"][..], "wrong-response"),
+        (&["--fault", "shutdown-error-no-message"], "wrong-response"),
+        (&["--fault", "shutdown-error-wide-code"], "wrong-response"),
+        (&["--fault", "shutdown-method-not-found"], "wrong-response"),
+        (&["--fault", "ignore-shutdown"], "unanswered"),
+        (&["--fault", "exit-on-shutdown"], "premature-exit"),
+        (&["--fault", "exit-on-shutdown", "--fault", "shutdown-exception"], "premature-exit"),
+        // Only the wrong reply is reported when the server exits as well.
+        (&["--fault", "exit-on-shutdown", "--fault", "shutdown-result"], "wrong-response"),
+    ] {
+        let r = run(faults, &["--only", "L4", "--timeout", "2"]);
+        expect(&r, "L4", "fail");
+        assert_eq!(result_row(&r, "L4")["causes"], serde_json::json!([cause]), "{faults:?}\n{}", r.stdout);
+    }
+}
+
+#[test]
+fn l4_records_no_cause_unless_it_fails() {
+    for (fault, verdict) in [
+        ("shutdown-exception", "pass"),
+        // The reply may be in the frame that never ended.
+        ("inflated-before-shutdown", "error"),
+        // shutdown can't be written: J4's request already ended the server.
+        ("exit-on-unknown-request", "error"),
+    ] {
+        let r = run(&["--fault", fault], &["--only", "L4", "--timeout", "2"]);
+        expect(&r, "L4", verdict);
+        assert!(result_row(&r, "L4").get("causes").is_none(), "{fault}\n{}", r.stdout);
+    }
 }
 
 #[test]
@@ -2872,6 +2938,42 @@ fn a_server_that_exits_on_did_close_fails_d4() {
     let d4 = detail(&r, "D4");
     assert!(d4.starts_with("the closed document"), "{d4}");
     assert!(d4.contains("the server exited with status 5"), "{d4}");
+}
+
+#[test]
+fn d4_records_which_request_went_unanswered_or_lost_the_server() {
+    for (faults, cause) in [
+        (&["--fault", "ignore-unopened"][..], "closed:unanswered"),
+        (&["--fault", "stop-after-unopened"], "closed:unanswered"),
+        (&["--fault", "no-open-close", "--fault", "ignore-unopened"], "disk:unanswered"),
+        (&["--fault", "ignore-missing"], "missing:unanswered"),
+        (&["--fault", "no-open-close", "--fault", "ignore-missing"], "missing:unanswered"),
+        (&["--fault", "stop-after-missing"], "plain:unanswered"),
+        // Whether the request was refused or written before the exit, the
+        // server was lost, so the cause doesn't depend on which came first.
+        (&["--fault", "exit-on-close"], "closed:server-lost"),
+        // The request is written and its wait runs out, but the exit is seen.
+        (&["--fault", "exit-on-close", "--fault", "hold-wrong-params-pipes"], "closed:server-lost"),
+    ] {
+        let r = run(faults, &["--only", "D4", "--timeout", "2"]);
+        expect(&r, "D4", "fail");
+        assert_eq!(result_row(&r, "D4")["causes"], serde_json::json!([cause]), "{faults:?}\n{}", r.stdout);
+    }
+}
+
+#[test]
+fn d4_records_no_cause_unless_it_fails() {
+    for (fault, verdict) in [
+        ("unopened-error", "pass"),
+        ("closed-from-disk", "pass"),
+        ("stop-at-crlf", "error"),
+        ("init-error", "error"),
+        ("no-capabilities", "skip"),
+    ] {
+        let r = run(&["--fault", fault], &["--only", "D4", "--timeout", "2"]);
+        expect(&r, "D4", verdict);
+        assert!(result_row(&r, "D4").get("causes").is_none(), "{fault}\n{}", r.stdout);
+    }
 }
 
 #[test]

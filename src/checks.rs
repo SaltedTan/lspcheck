@@ -1915,6 +1915,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
         Ok(m) => match shutdown_problem(&m) {
             Some(why) => {
                 ctx.fail("L4", why);
+                ctx.cause("wrong-response");
                 None
             }
             None => {
@@ -1929,7 +1930,11 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
                 })
             }
         },
-        Err(e) => return ctx.fail_call("L4", since, format!("shutdown: {}", describe_call_error(&e, t)), &e),
+        Err(e) => {
+            // Not an exit, even if the server closed its output.
+            ctx.fail_call("L4", since, format!("shutdown: {}", describe_call_error(&e, t)), &e);
+            return ctx.cause("unanswered");
+        }
     };
 
     if !ctx.s.is_alive() {
@@ -1940,6 +1945,7 @@ async fn lifecycle(ctx: &mut Ctx<'_>) {
                 .await
                 .map_or(String::new(), |status| format!(" with {}", session::describe_status(status)));
             ctx.fail("L4", format!("the server exited{how} after replying to shutdown, before exit"));
+            ctx.cause("premature-exit");
         }
         return ctx.report("L6", Verdict::NotExercised, "the server exited before exit was sent (see L4)");
     }
@@ -2597,6 +2603,7 @@ async fn after_initialize(ctx: &mut Ctx<'_>) -> bool {
         Ok(m) => {
             if let Some(why) = answer_problem(&m) {
                 ctx.fail("L3", format!("a second initialize got {why} instead of a well-formed error"));
+                ctx.cause("initialize:wrong-response");
             } else {
                 match &m.kind {
                     Kind::Response { outcome: Outcome::Error { code: Some(_), .. }, .. } => {
@@ -2616,14 +2623,18 @@ async fn after_initialize(ctx: &mut Ctx<'_>) -> bool {
                                         describe_call_error(&e, t)
                                     );
                                     ctx.fail_call("L3", since, why, &e);
+                                    ctx.cause("probe:unanswered");
                                 }
                             }
                         }
                     }
-                    Kind::Response { outcome, .. } => ctx.fail(
-                        "L3",
-                        format!("a second initialize got {} instead of an error", describe_outcome(outcome)),
-                    ),
+                    Kind::Response { outcome, .. } => {
+                        ctx.fail(
+                            "L3",
+                            format!("a second initialize got {} instead of an error", describe_outcome(outcome)),
+                        );
+                        ctx.cause("initialize:wrong-response");
+                    }
                     _ => unreachable!(),
                 }
             }
@@ -2636,6 +2647,7 @@ async fn after_initialize(ctx: &mut Ctx<'_>) -> bool {
                 format!("a second initialize went unanswered ({})", describe_call_error(&e, t)),
                 &e,
             );
+            ctx.cause("initialize:unanswered");
         }
     }
 
@@ -4498,6 +4510,11 @@ fn describe_d4_outcome(m: &Message) -> String {
 /// answering earlier in the scenario: then an unanswered D4 request says
 /// nothing about documents that aren't open, so it is an error, not a
 /// failure (a server that answers them anyway still passes).
+///
+/// A failure's cause names the request and whether it went unanswered or the
+/// server was lost: seen to exit, or to close its output. A server that goes
+/// on `didClose` may do so before or after the next request is written, so
+/// both give the same cause.
 async fn d4(ctx: &mut Ctx<'_>, caps: &Value, closed: bool, uri: &str, stalled: Option<&str>) -> Option<Duration> {
     let mut stalled = stalled;
     if !ctx.s.is_alive() {
@@ -4522,11 +4539,17 @@ async fn d4(ctx: &mut Ctx<'_>, caps: &Value, closed: bool, uri: &str, stalled: O
     }
     let t = ctx.cfg.request_timeout;
     let missing = file_uri(&ctx.root.join(MISSING_FILE));
-    let closed_label = if closed { "the closed document" } else { "the document on disk (never opened)" };
+    let (closed_label, closed_unanswered, closed_lost) = if closed {
+        ("the closed document", "closed:unanswered", "closed:server-lost")
+    } else {
+        ("the document on disk (never opened)", "disk:unanswered", "disk:server-lost")
+    };
     let mut outcomes = Vec::new();
-    for (label, doc_uri) in
-        [(closed_label, Some(uri)), ("the never-opened document", Some(missing.as_str())), ("the plain request", None)]
-    {
+    for (label, doc_uri, unanswered, server_lost) in [
+        (closed_label, Some(uri), closed_unanswered, closed_lost),
+        ("the never-opened document", Some(missing.as_str()), "missing:unanswered", "missing:server-lost"),
+        ("the plain request", None, "plain:unanswered", "plain:server-lost"),
+    ] {
         let (m, params) = match doc_uri {
             Some(u) => (method, params_for(u)),
             None => (PROBE, json!({})),
@@ -4552,12 +4575,19 @@ async fn d4(ctx: &mut Ctx<'_>, caps: &Value, closed: bool, uri: &str, stalled: O
                 // Its output ended: say how the server went, as when the
                 // request couldn't be written. Only what lspcheck missed
                 // while it waited for the response could have held it.
-                if matches!(e, WaitError::Closed)
-                    && let Some(status) = ctx.s.wait_exit(Instant::now() + ctx.cfg.exit_timeout).await
-                {
-                    what = format!("{what}; the server exited with {}", session::describe_status(status));
-                }
+                let lost = match e {
+                    WaitError::Closed => {
+                        if let Some(status) = ctx.s.wait_exit(Instant::now() + ctx.cfg.exit_timeout).await {
+                            what = format!("{what}; the server exited with {}", session::describe_status(status));
+                        }
+                        true
+                    }
+                    // A child may hold the output open after the server
+                    // exits: only look for a status already available.
+                    WaitError::Timeout => ctx.s.wait_exit(Instant::now()).await.is_some(),
+                };
                 ctx.fail_absent_between("D4", since, waited, what);
+                ctx.cause(if lost { server_lost } else { unanswered });
                 return closed_at;
             }
             Err(e) => {
@@ -4584,6 +4614,8 @@ async fn d4(ctx: &mut Ctx<'_>, caps: &Value, closed: bool, uri: &str, stalled: O
                     },
                 };
                 ctx.report("D4", verdict, detail);
+                // Only a loss seen after didClose fails here.
+                ctx.cause(server_lost);
                 return closed_at;
             }
         }
