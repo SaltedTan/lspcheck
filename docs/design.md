@@ -5,7 +5,7 @@ Drafted 2026-11-04. Licence: Apache-2.0. Language: Rust.
 **Status:** milestones M0 and M1 are done: the transport, process, and session layers, the stand-in server, and checks F1 to F8, J4, and L1 to L9. M2 is done: J1 to J3, J5 to J7, C1 to C3, D1 to D6 and [`replay`](#report). F1, F2, F8, J1, J2, J5, J7 and L9 are judged across every scenario, and J3 follows its [scenario coverage rules](#json-rpc-correlation). M3 is under way: v0.1.0 is released with prebuilt binaries for five platforms (each checked against the stand-in on its own platform, with SHA-256 checksums and build provenance), after a manual run against gopls, rust-analyzer, lua-language-server and basedpyright. v0.2.0 adds [profiles](#profiles-optional-toml) (`[server]`, `[workspace]`, `[client].initialization_options` and `configuration`, `[document]`, `[allow]`) with example profiles for those four servers, [K1 and R1 to R4](#capabilities-and-robustness), and [JUnit and Markdown reports](#report); the [stock-server CI matrix](../ci/stock-servers/README.md) is implemented; `[client.capabilities]` came later (see below). v0.3.0 adds [K2](#capabilities-and-robustness). v0.4.0 expands the [example profile catalogue](../examples/profiles/README.md) to 18 servers and the [stock-server CI matrix](../ci/stock-servers/README.md) to 11, accepts unknown values of the tag and kind enumerations clients must tolerate in K2, refines [K2's failure detail](#capabilities-and-robustness), and [isolates Content-Type probes](#framing-and-output). M4 is done (see the [integration milestone](#milestones)). v0.5.0 adds experimental [seeded source mutation](source-mutations.md), steps 1 to 7 of its plan: under `--mutate`, M1 to M3 are judged, D1, D2, D6 and K1 also judge the mutated texts, and the first three failing or erroring cases are run again alone; the stock example profiles have `[mutation]` sections, [measured on the pinned servers](mutation-stock-servers.md), and the stock matrix runs a mutation job per server against its recorded `.mutation.verdicts`. See the
 [mutation implementation status](source-mutations.md) for current behavior and the
 [implementation plan](source-mutations.md#implementation-plan) for the remaining step,
-minimisation, which waits until isolation shows it is wanted.
+minimisation. A [stand-in experiment](source-mutations.md#step-8-experiment) tested the proposal outside the CLI.
 D6's [candidate rules](#documents-and-positions) apply in the documents and mutation scenarios.
 v0.6.0 warns on stderr about a short mutation case start window, summarizes the server's Error and Warning messages
 during mutation in the [reports](#report), makes F1 `ERROR`, not `FAIL`, on a frame lspcheck's own cleanup may have
@@ -36,8 +36,9 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats. Comparisons show the
-recorded causes when a check first fails and any additional causes when it fails again.
+The development build can [confirm repeat runs](portable-baselines.md#confirm-repeat-runs) before baseline export.
+It adds causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats.
+Comparisons show the recorded causes when a check first fails and additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
@@ -867,7 +868,10 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
 - [`lspcheck baseline REFERENCE.json --output BASELINE.json`](portable-baselines.md) projects a reviewed
   report into `lspcheck-baseline-v1`. The [exporter](../src/compare/baseline.rs) checks the local version
   and catalogue, validates the public settings and rejects errors and interrupted runs. It publishes a
-  complete file at a new path. The portable reader rejects unexpected fields even in nested objects.
+  complete file at a new path. With `--confirm`, it validates each additional full report and requires
+  the same recorded setup and evidence in catalogue order before discarding private fields.
+  It compares one repeat at a time and stops at the first difference. The portable reader rejects
+  unexpected fields even in nested objects.
 - [`lspcheck compare [OPTIONS] BASELINE.json CURRENT.json`](regression-comparison.md) reads a full report
   or portable baseline and a full current report offline before any server or runtime setup.
   [The comparator](../src/compare.rs) validates the recorded
@@ -881,6 +885,11 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
+  D1, D3 and D5 keep the method alongside each invalid position. D1 collects methods from the
+  documents and mutation scenarios. D3 and D5 use the same positions for their verdicts and
+  causes, excluding positions that a counting fault could explain. Only public method names
+  enter the cause list. The comparison checks mutation-only methods against the recorded
+  request filter when available.
   D4 records the first unsuccessful request. If the process exits or closes its output on
   `didClose`, the next write may succeed or fail. Both paths record `closed:server-lost` when
   D4 fails. A child can keep the pipe open, so D4 checks for an available exit status at timeout.

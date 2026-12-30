@@ -31,6 +31,30 @@ These stay visible. Keep the baseline on the target branch or in a protected art
 separately from the changes they accept. Automatically refreshing the baseline after a failure would
 accept the regression.
 
+## Confirm repeat runs
+
+The development build can check whether a result repeats before you accept it. Run the same
+reference server again with the same flags and a fresh `--json` path each time. For mutation runs,
+set the same `--mutation-seed`. Pass one `--confirm` per additional full report.
+
+```sh
+lspcheck baseline reference.json --confirm second.json --confirm third.json --output baseline.json
+```
+
+Each report must qualify for export on its own. All runs must agree on the recorded server command,
+profile path, OS, architecture, [run settings](regression-comparison.md#run-settings), mutation plan
+and check selection. The verdicts, failure causes, K1 methods and K1 mutation failure flag must also
+match. Row order, the order of cause and method lists, timings and detail text can vary.
+
+The first mismatch exits 2 without writing a file. The message identifies the repeat by number.
+Even a gain in coverage can reveal [an intermittent result](comparison-inputs.md#repeat-the-gopls-checks).
+Investigate the difference before choosing a reference. If all runs agree, you get the same file
+and summary as exporting the first report alone.
+
+The command rejects a second path to the same file, including a hard link. A copy can still pass.
+Only you can check that each file came from a fresh run and that the server binary, profile contents
+and workspace stayed the same. The command and profile path stay out of the baseline.
+
 ## What goes into the file
 
 | Field | Value |
@@ -45,7 +69,8 @@ accept the regression.
 Each row keeps the catalogue ID, basis and verdict. A failure on a check that records
 [cause codes](regression-comparison.md#failure-causes) also keeps a sorted list of distinct codes.
 Version 0.12.0 records codes for J2, J4, J5, K1, K2, L5 and R1. The development build also
-records D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4. A reviewed duplicate reply looks like this.
+records D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4. Review the method names in
+D1, D3 and D5 failures before sharing. A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
@@ -73,7 +98,7 @@ hashes of private values because a digest can confirm a guess about a short valu
   report at export or in the portable baseline at comparison makes the command exit 2.
   Rerun the reference server after an upgrade or if a failure lacks the required cause codes.
   This can also happen between development builds labelled `0.13.0-dev`. For example, an older
-  baseline with an F1, L6, L7 or R4 failure needs a fresh run if it predates those codes.
+  baseline with a D1, D3 or D5 failure needs a fresh run if it predates method codes.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a
   `request:workspace/configuration` violation. Only the server sends that request, so a

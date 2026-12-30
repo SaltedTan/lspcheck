@@ -507,10 +507,12 @@ A whole session can be long, so [step 6](#step-6) adds **isolation**: after the 
 or erroring cases, lspcheck runs that case alone in a fresh session (open, settle, baseline, the case's steps, restore,
 probe), from the same seed, and writes `mutation-case-17.jsonl`. The report says whether the failure reproduced. An
 isolation run judges nothing, like `replay`: the verdicts come from the main run alone, so they can't depend on
-whether a flaky reproduction worked. **Minimisation** builds on isolation and is off by default: drop steps, then
-mutations, then requests, keeping an attempt only when the same check fails the same way, at most 16 fresh sessions
-in all, each with the case budget, inside the run deadline. Its result is a transcript and a line of detail, never a
-verdict.
+whether a flaky reproduction worked.
+
+**Minimisation** is proposed for [step 8](#step-8-experiment). The proposal would drop steps, then edits,
+then requests, keeping an attempt only when the same check fails the same way. It allows at most 16 fresh
+sessions, each with the case budget, inside the run deadline. A reduced transcript would help reproduce the
+failure without changing the verdict.
 
 ### Stand-in faults and tests
 
@@ -630,7 +632,7 @@ Each step is one small pull request with its tests, docs and changelog entry whe
 6. **Isolation.** Implemented: rerunning failing cases alone and writing their transcripts ([step 6](#step-6)).
 7. **Stock matrix.** Implemented: `[mutation]` in the example profiles, a mutation job per server and
    `.mutation.verdicts` (a workflow change, so the maintainer merges it).
-8. **Minimisation**, if isolation shows it is wanted.
+8. **Minimisation.** [Tested on the stand-in](#step-8-experiment). The CLI stops at isolation.
 
 ### Step 3
 
@@ -784,6 +786,22 @@ Step 6 builds [isolation](#reports-transcripts-and-reproduction). Where the rule
   written leaves `transcript` `null` and says why in `detail`; the report and exit status are the main run's as ever.
 - Isolation is part of `--mutate`, with no flag of its own. It adds at most three sessions, each usually seconds
   long, and only to a run that found a trouble.
+
+### Step 8 experiment
+
+A separate prototype tried to shorten 39 isolated cases from the stand-in, using seeds 1 to 12
+with each of two faults. It matched 11 exits after a change (`exit-on-unbalanced`, status 5)
+and 28 `MethodNotFound` replies (`method-not-found-while-unbalanced`). It required the same
+original step and, for K1, the same request. A timeout was inconclusive.
+
+Each reduction took 5 to 9 sessions, including the original attempt and three confirmations.
+All 39 cases reproduced in one step and 32 needed only one edit. A second reduction gave the
+same results. The clean stand-in completed every reduced case.
+
+The experiment used one synthetic file, incremental changes, UTF-16 positions and one request
+at a time. It relied on the stand-in publishing diagnostics for every version to tell which change
+preceded an exit. Other servers can skip versions. A general reducer would need to handle that
+uncertainty and preserve the isolation deadline. The search made no guarantee of minimality.
 
 ## Decisions
 

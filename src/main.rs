@@ -111,6 +111,11 @@ enum Cmd {
         /// Full report saved with --json by this lspcheck version.
         #[arg(value_name = "REFERENCE.json")]
         reference: PathBuf,
+        /// Require another full report from the same setup to agree on
+        /// verdicts, causes and K1 coverage. Repeat for additional runs.
+        /// Any mismatch exits 2 without creating the baseline.
+        #[arg(long, value_name = "REPORT.json")]
+        confirm: Vec<PathBuf>,
         /// Create a new baseline file. Existing paths are never overwritten.
         #[arg(long, value_name = "PATH")]
         output: PathBuf,
@@ -173,8 +178,8 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn run_baseline(reference: &Path, output: &Path) -> Result<(), String> {
-    let baseline = compare::Baseline::from_file(reference)?;
+fn run_baseline(reference: &Path, confirm: &[PathBuf], output: &Path) -> Result<(), String> {
+    let baseline = compare::Baseline::from_files(reference, confirm)?;
     let text = serde_json::to_string_pretty(&baseline).expect("baseline serializes");
     write_new(output, &(text + "\n")).map_err(|e| format!("can't create --output file: {}", e.kind()))?;
     writeln!(std::io::stdout().lock(), "{}", baseline.summary()).map_err(|e| format!("can't write the summary: {e}"))
@@ -220,8 +225,8 @@ fn main() {
         }
         return;
     }
-    if let Some(Cmd::Baseline { reference, output }) = cli.command {
-        if let Err(e) = run_baseline(&reference, &output) {
+    if let Some(Cmd::Baseline { reference, confirm, output }) = cli.command {
+        if let Err(e) = run_baseline(&reference, &confirm, &output) {
             let _ = writeln!(std::io::stderr().lock(), "lspcheck baseline: {e}");
             std::process::exit(2);
         }

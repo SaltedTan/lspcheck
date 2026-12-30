@@ -388,11 +388,48 @@ pub struct DocB {
     pub closed_at: Option<Duration>,
 }
 
+/// The methods whose positions the documents scenario judges, for D1, D3 and
+/// D5: the requests it may send, and the diagnostics it reads.
+const DOCUMENTS_METHODS: [&str; 11] = [
+    "textDocument/codeLens",
+    "textDocument/diagnostic",
+    "textDocument/documentHighlight",
+    "textDocument/documentLink",
+    "textDocument/documentSymbol",
+    "textDocument/foldingRange",
+    "textDocument/formatting",
+    "textDocument/hover",
+    "textDocument/inlayHint",
+    "textDocument/publishDiagnostics",
+    "textDocument/selectionRange",
+];
+
+/// The other methods whose positions D1 judges in the mutation scenario,
+/// which may ask every request K1 does.
+const MUTATION_METHODS: [&str; 9] = [
+    "textDocument/declaration",
+    "textDocument/definition",
+    "textDocument/documentColor",
+    "textDocument/implementation",
+    "textDocument/linkedEditingRange",
+    "textDocument/prepareRename",
+    "textDocument/rangeFormatting",
+    "textDocument/references",
+    "textDocument/typeDefinition",
+];
+
+/// D3 and D5 see only the documents scenario. D1 can also see mutation requests.
+pub(crate) fn is_position_method(method: &str, mutation: bool) -> bool {
+    DOCUMENTS_METHODS.contains(&method) || (mutation && MUTATION_METHODS.contains(&method))
+}
+
 /// Something the server sent that may carry positions.
 #[derive(Debug, Clone)]
 pub struct Source {
-    /// The method of the request it answers, or of the notification.
-    pub method: String,
+    /// The method of the request it answers, or of the notification. Always
+    /// a name lspcheck knows, never text from the server, since reports
+    /// give it as a cause.
+    pub method: &'static str,
     pub found: Vec<Found>,
     /// When the request it answers was sent; `None` for a notification.
     pub asked_at: Option<Duration>,
@@ -517,6 +554,14 @@ fn counted_in(e: Encoding) -> &'static str {
 
 const ENCODINGS: [Encoding; 3] = [Encoding::Utf8, Encoding::Utf16, Encoding::Utf32];
 
+/// Keep the public method with the position and its private description.
+#[derive(Debug)]
+pub struct InvalidPosition {
+    method: &'static str,
+    position: Position,
+    detail: String,
+}
+
 /// What the positions about the opened documents showed.
 #[derive(Debug, Default)]
 pub struct Judged {
@@ -528,11 +573,8 @@ pub struct Judged {
     pub valid: usize,
     /// Valid positions with non-ASCII text before them on their line.
     pub informative: usize,
-    /// Positions inside a character in every text they may refer to,
-    /// described for the detail, with a diagnosis.
-    pub invalid: Vec<String>,
-    /// The positions in [`Judged::invalid`], in the same order.
-    pub invalid_positions: Vec<Position>,
+    /// Positions inside a character in every text they may refer to.
+    pub invalid: Vec<InvalidPosition>,
     /// Every position judged as valid or invalid (not clamped, not on a
     /// missing line, not in another document), in the order read. Used to
     /// tell a server that reports `word`'s exact span under another encoding
@@ -599,12 +641,12 @@ pub fn judge_source(j: &mut Judged, encoding: Encoding, docs: &[OpenDoc], source
             if let Some(place) = &source.place {
                 where_ = format!("{place}: {where_}");
             }
-            judge_one(j, encoding, &texts, *p, &where_);
+            judge_one(j, encoding, &texts, *p, source.method, &where_);
         }
     }
 }
 
-fn judge_one(j: &mut Judged, encoding: Encoding, texts: &[&Version], p: Position, where_: &str) {
+fn judge_one(j: &mut Judged, encoding: Encoding, texts: &[&Version], p: Position, method: &'static str, where_: &str) {
     let statuses: Vec<PositionStatus> =
         texts.iter().map(|v| text::position_status(&v.text, encoding, p.line, p.character)).collect();
     if let Some(i) = statuses.iter().position(|s| *s == PositionStatus::Boundary) {
@@ -634,13 +676,13 @@ fn judge_one(j: &mut Judged, encoding: Encoding, texts: &[&Version], p: Position
             format!("on a boundary if counted in {}", fits.join(" or "))
         };
         let versions: Vec<String> = texts.iter().map(|v| v.number.to_string()).collect();
-        j.invalid.push(format!(
+        let detail = format!(
             "{where_} (line {}, character {}) is inside a character of version {} ({diagnosis})",
             p.line,
             p.character,
             versions.join(" or ")
-        ));
-        j.invalid_positions.push(p);
+        );
+        j.invalid.push(InvalidPosition { method, position: p, detail });
         j.all_positions.push(p);
     } else if statuses.contains(&PositionStatus::PastEndOfLine) {
         // Not judged: the client clamps it. In bounds counted another way, it
@@ -675,7 +717,7 @@ pub fn judge_d1(encoding: Encoding, j: &Judged, incomplete: Option<&str>) -> (Ve
         // A failure that was seen stands, whatever else was missed.
         let more = j.invalid.len().saturating_sub(NAMED);
         let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
-        let first: Vec<&str> = j.invalid.iter().take(NAMED).map(String::as_str).collect();
+        let first: Vec<&str> = j.invalid.iter().take(NAMED).map(|p| p.detail.as_str()).collect();
         return (
             Verdict::Fail,
             format!(
@@ -712,6 +754,12 @@ pub fn judge_d1(encoding: Encoding, j: &Judged, incomplete: Option<&str>) -> (Ve
     )
 }
 
+/// The methods that supplied the positions D1 fails, however few its detail
+/// names.
+pub fn d1_methods(j: &Judged) -> BTreeSet<&'static str> {
+    j.invalid.iter().map(|p| p.method).collect()
+}
+
 /// The counts a D1 detail gives.
 fn counts(j: &Judged) -> String {
     let mut out = format!(
@@ -736,6 +784,57 @@ fn counts(j: &Judged) -> String {
     out
 }
 
+/// D3 and D5 judge a subset of D1's invalid positions. Keep all failing
+/// methods, even when the detail gives only the first few examples.
+#[derive(Default)]
+pub struct PositionFailures {
+    pub methods: BTreeSet<&'static str>,
+    count: usize,
+    examples: Vec<String>,
+}
+
+impl PositionFailures {
+    fn record(&mut self, invalid: &InvalidPosition, explanation: &str) {
+        self.methods.insert(invalid.method);
+        self.count += 1;
+        if self.examples.len() < NAMED {
+            self.examples.push(format!("{} (fits {explanation})", invalid.detail));
+        }
+    }
+
+    fn detail(&self) -> String {
+        let mut detail = self.examples.join("; ");
+        let more = self.count - self.examples.len();
+        if more > 0 {
+            detail.push_str(&format!("; and {more} more"));
+        }
+        detail
+    }
+}
+
+/// Positions that only a change-handling fault explains (see [`judge_d3`]).
+pub fn d3_failures(encoding: Encoding, after: &Judged, change: &Change) -> PositionFailures {
+    let mut fits = PositionFailures::default();
+    for invalid in &after.invalid {
+        let p = invalid.position;
+        let reread = ENCODINGS.iter().any(|e| {
+            *e != encoding && text::position_status(&change.after, *e, p.line, p.character) == PositionStatus::Boundary
+        });
+        if reread {
+            continue;
+        }
+        if let Some(name) = change
+            .alternatives
+            .iter()
+            .find(|(t, _, e)| text::position_status(t, *e, p.line, p.character) == PositionStatus::Boundary)
+            .map(|(_, name, _)| name.as_str())
+        {
+            fits.record(invalid, name);
+        }
+    }
+    fits
+}
+
 /// D3's verdict, judged at the end over the positions that can only refer to
 /// the changed text (see [`only_after`]).
 ///
@@ -754,39 +853,23 @@ fn counts(j: &Judged) -> String {
 /// `incomplete` says why lspcheck may have missed something the server sent
 /// from the change to the end. The skip (no `didOpen`, no change sent) and
 /// the registration and undelivered-change errors are the scenario's.
-pub fn judge_d3(encoding: Encoding, after: &Judged, change: &Change, incomplete: Option<&str>) -> (Verdict, String) {
+pub fn judge_d3(
+    encoding: Encoding,
+    after: &Judged,
+    fits: &PositionFailures,
+    incomplete: Option<&str>,
+) -> (Verdict, String) {
     let units = counted_in(encoding);
-    let mut fits: Vec<(usize, &str)> = Vec::new();
-    for (i, p) in after.invalid_positions.iter().enumerate() {
-        let reread = ENCODINGS.iter().any(|e| {
-            *e != encoding && text::position_status(&change.after, *e, p.line, p.character) == PositionStatus::Boundary
-        });
-        if reread {
-            continue;
-        }
-        if let Some(name) = change
-            .alternatives
-            .iter()
-            .find(|(t, _, e)| text::position_status(t, *e, p.line, p.character) == PositionStatus::Boundary)
-            .map(|(_, name, _)| name.as_str())
-        {
-            fits.push((i, name));
-        }
-    }
-    if !fits.is_empty() {
+    if fits.count > 0 {
         // A failure that was seen stands, whatever else was missed.
-        let more = fits.len().saturating_sub(NAMED);
-        let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
-        let first: Vec<String> =
-            fits.iter().take(NAMED).map(|(i, name)| format!("{} (fits {name})", after.invalid[*i])).collect();
         return (
             Verdict::Fail,
             format!(
                 "{} position(s) read after the change fall inside a character of version 42, counted in {units}, \
                  on no boundary of it counted any other way, and on a boundary of a text the change should have \
-                 produced: {}{tail}",
-                fits.len(),
-                first.join("; ")
+                 produced: {}",
+                fits.count,
+                fits.detail()
             ),
         );
     }
@@ -838,23 +921,11 @@ pub fn judge_d3(encoding: Encoding, after: &Judged, change: &Change, incomplete:
     )
 }
 
-/// D5's verdict, judged at the end over the positions read while document B
-/// was open, against B's text (which is never changed).
-///
-/// B's lines are split the spec's way, at `\n`, `\r\n` and `\r`. A position
-/// about B is invalid when it falls inside a character of B in the
-/// negotiated encoding. D5 fails only when such a position is explained by a
-/// line split the spec doesn't allow, and by no reading of B: it is on no
-/// boundary of B counted in any other encoding (a counting fault is D1's),
-/// and it is on a boundary of B under one of the three wrong splits, counted
-/// in the negotiated encoding. A position invalid under the spec's split but
-/// explained by no wrong split is an `error`, since it can't be told from a
-/// counting fault. `incomplete` says why lspcheck may have missed something
-/// the server sent while B was open.
-pub fn judge_d5(encoding: Encoding, text: &str, j: &Judged, incomplete: Option<&str>) -> (Verdict, String) {
-    let units = counted_in(encoding);
-    let mut fits: Vec<(usize, String)> = Vec::new();
-    for (i, p) in j.invalid_positions.iter().enumerate() {
+/// Positions that only a line-splitting fault explains (see [`judge_d5`]).
+pub fn d5_failures(encoding: Encoding, text: &str, j: &Judged) -> PositionFailures {
+    let mut fits = PositionFailures::default();
+    for invalid in &j.invalid {
+        let p = invalid.position;
         // A boundary of B in any other encoding, under the spec's split, is a
         // counting fault (D1's), not a line-splitting fault.
         let reread = ENCODINGS.iter().any(|e| {
@@ -871,23 +942,42 @@ pub fn judge_d5(encoding: Encoding, text: &str, j: &Judged, incomplete: Option<&
             .map(|s| wrong_split_name(*s))
             .collect();
         if !names.is_empty() {
-            fits.push((i, names.join(", or ")));
+            fits.record(invalid, &names.join(", or "));
         }
     }
-    if !fits.is_empty() {
+    fits
+}
+
+/// D5's verdict, judged at the end over the positions read while document B
+/// was open, against B's text (which is never changed).
+///
+/// B's lines are split the spec's way, at `\n`, `\r\n` and `\r`. A position
+/// about B is invalid when it falls inside a character of B in the
+/// negotiated encoding. D5 fails only when such a position is explained by a
+/// line split the spec doesn't allow, and by no reading of B: it is on no
+/// boundary of B counted in any other encoding (a counting fault is D1's),
+/// and it is on a boundary of B under one of the three wrong splits, counted
+/// in the negotiated encoding. A position invalid under the spec's split but
+/// explained by no wrong split is an `error`, since it can't be told from a
+/// counting fault. `incomplete` says why lspcheck may have missed something
+/// the server sent while B was open.
+pub fn judge_d5(
+    encoding: Encoding,
+    j: &Judged,
+    fits: &PositionFailures,
+    incomplete: Option<&str>,
+) -> (Verdict, String) {
+    let units = counted_in(encoding);
+    if fits.count > 0 {
         // A failure that was seen stands, whatever else was missed.
-        let more = fits.len().saturating_sub(NAMED);
-        let tail = if more > 0 { format!("; and {more} more") } else { String::new() };
-        let first: Vec<String> =
-            fits.iter().take(NAMED).map(|(i, name)| format!("{} (fits {name})", j.invalid[*i])).collect();
         return (
             Verdict::Fail,
             format!(
                 "{} position(s) about the line-ending document fall inside a character of it, counted in {units}, \
                  on no boundary of it counted any other way, and on a boundary of it under a line split the spec \
-                 doesn't allow: {}{tail}",
-                fits.len(),
-                first.join("; ")
+                 doesn't allow: {}",
+                fits.count,
+                fits.detail()
             ),
         );
     }
@@ -1488,7 +1578,7 @@ mod tests {
 
     fn reply(found: Vec<Found>, asked: u64, read: u64) -> Source {
         Source {
-            method: "textDocument/documentSymbol".into(),
+            method: "textDocument/documentSymbol",
             found,
             asked_at: Some(Duration::from_millis(asked)),
             read_at: Duration::from_millis(read),
@@ -1499,7 +1589,7 @@ mod tests {
 
     fn diagnostics(found: Vec<Found>, read: u64, label: Option<i64>) -> Source {
         Source {
-            method: "textDocument/publishDiagnostics".into(),
+            method: "textDocument/publishDiagnostics",
             found,
             asked_at: None,
             read_at: Duration::from_millis(read),
@@ -1622,8 +1712,10 @@ mod tests {
         let j = judge_positions(Encoding::Utf16, &d, &sources);
         assert_eq!((j.seen, j.valid, j.informative, j.past_end, j.no_line, j.elsewhere), (8, 4, 2, 1, 1, 2));
         assert_eq!(j.invalid.len(), 2, "{:?}", j.invalid);
-        assert!(j.invalid[0].starts_with("textDocument/publishDiagnostics [0].range.start (line 0, character 25)"));
-        assert!(j.invalid[0].contains("on a boundary if counted in UTF-8 bytes"), "{}", j.invalid[0]);
+        assert!(
+            j.invalid[0].detail.starts_with("textDocument/publishDiagnostics [0].range.start (line 0, character 25)")
+        );
+        assert!(j.invalid[0].detail.contains("on a boundary if counted in UTF-8 bytes"), "{}", j.invalid[0].detail);
         // L3 is 5 units long in every counting, so the past-end position fits none.
         assert!(j.past_end_fits.is_empty());
     }
@@ -1667,7 +1759,7 @@ mod tests {
     fn d1_verdicts() {
         let informative = Judged { seen: 2, valid: 2, informative: 1, ..Judged::default() };
         let bare = Judged { seen: 2, valid: 2, ..Judged::default() };
-        let invalid = Judged { seen: 1, invalid: vec!["x".into()], ..Judged::default() };
+        let invalid = judged(1, 0, &["x"]);
         let missed = Some("a frame was skipped");
         assert_eq!(judge_d1(Encoding::Utf16, &informative, None).0, Verdict::Pass);
         // A pass becomes an error when evidence was missed.
@@ -1680,7 +1772,7 @@ mod tests {
         assert_eq!(judge_d1(Encoding::Utf8, &Judged::default(), missed).0, Verdict::Error);
         assert_eq!(judge_d1(Encoding::Utf32, &informative, None).0, Verdict::NotExercised);
         // A failure names the first few positions and counts the rest.
-        let many = Judged { invalid: (0..5).map(|i| format!("p{i}")).collect(), ..Judged::default() };
+        let many = judged(5, 0, &["p0", "p1", "p2", "p3", "p4"]);
         let (_, detail) = judge_d1(Encoding::Utf8, &many, None);
         assert!(detail.starts_with("5 position(s) fall inside a character, counted in UTF-8 bytes"), "{detail}");
         assert!(detail.contains("p0; p1; p2; and 2 more"), "{detail}");
@@ -1881,12 +1973,26 @@ mod tests {
         assert_eq!(v, Verdict::Fail);
     }
 
+    fn d3(encoding: Encoding, after: &Judged, change: &Change, incomplete: Option<&str>) -> (Verdict, String) {
+        judge_d3(encoding, after, &d3_failures(encoding, after, change), incomplete)
+    }
+
+    fn d5(encoding: Encoding, text: &str, j: &Judged, incomplete: Option<&str>) -> (Verdict, String) {
+        judge_d5(encoding, j, &d5_failures(encoding, text, j), incomplete)
+    }
+
     fn judged(seen: usize, informative: usize, invalid: &[&str]) -> Judged {
         Judged {
             seen,
             informative,
-            invalid: invalid.iter().map(|s| s.to_string()).collect(),
-            invalid_positions: invalid.iter().map(|_| Position { line: 0, character: 13 }).collect(),
+            invalid: invalid
+                .iter()
+                .map(|s| InvalidPosition {
+                    detail: s.to_string(),
+                    method: "textDocument/documentSymbol",
+                    position: Position { line: 0, character: 13 },
+                })
+                .collect(),
             ..Judged::default()
         }
     }
@@ -1912,11 +2018,11 @@ mod tests {
         // the end in code points. It is a boundary of the alternative text
         // "abcd", which the change should have produced.
         let mut after = judged(2, 0, &["p"]);
-        after.invalid_positions = vec![Position { line: 0, character: 3 }];
+        after.invalid[0].position = Position { line: 0, character: 3 };
         let mut c = change();
         c.after = "\u{1F600}\u{1F600}".into();
         c.alternatives = vec![("abcd".into(), "the text before the change".into(), Encoding::Utf16)];
-        let (v, detail) = judge_d3(Encoding::Utf16, &after, &c, None);
+        let (v, detail) = d3(Encoding::Utf16, &after, &c, None);
         assert_eq!(v, Verdict::Fail);
         assert!(
             detail.starts_with("1 position(s) read after the change fall inside a character of version 42, counted in UTF-16 code units, on no boundary of it counted any other way, and on a boundary of a text the change should have produced"),
@@ -1924,7 +2030,7 @@ mod tests {
         );
         assert!(detail.contains("(fits the text before the change)"), "{detail}");
         // A failure seen stands even when evidence after the change is missed.
-        assert_eq!(judge_d3(Encoding::Utf16, &after, &c, Some("a frame was skipped")).0, Verdict::Fail);
+        assert_eq!(d3(Encoding::Utf16, &after, &c, Some("a frame was skipped")).0, Verdict::Fail);
         // A counting fault: the server applied the change correctly (its text
         // is the changed text) but counted in code points, so it reports
         // `word`'s span as it is in the changed text counted in code points.
@@ -1933,12 +2039,12 @@ mod tests {
         // position (0,4) is explained by the code-point reading: a counting
         // fault, D1's, not a change-handling fault.
         let mut after2 = judged(2, 0, &["p"]);
-        after2.invalid_positions = vec![Position { line: 0, character: 4 }];
+        after2.invalid[0].position = Position { line: 0, character: 4 };
         after2.all_positions = vec![Position { line: 0, character: 4 }, Position { line: 0, character: 7 }];
         let mut c = change();
         c.after = "\u{1F600}\u{1F600}\u{1F600} word \u{1F600}\u{1F600}\u{1F600}".into();
         c.alternatives = vec![];
-        let (v, detail) = judge_d3(Encoding::Utf16, &after2, &c, None);
+        let (v, detail) = d3(Encoding::Utf16, &after2, &c, None);
         assert_eq!(v, Verdict::Error, "{detail}");
         assert!(detail.contains("can't tell a change-handling fault from a counting fault; see D1"), "{detail}");
         // The same position, with `word` reported at some other span: (0,4)
@@ -1946,7 +2052,7 @@ mod tests {
         // so a server that applied the change and counts code points explains
         // it, and (b) doesn't hold.
         let mut after3 = judged(2, 0, &["p"]);
-        after3.invalid_positions = vec![Position { line: 0, character: 4 }];
+        after3.invalid[0].position = Position { line: 0, character: 4 };
         after3.all_positions = vec![Position { line: 0, character: 5 }, Position { line: 0, character: 8 }];
         let mut c = change();
         c.after = "\u{1F600}\u{1F600}\u{1F600} word \u{1F600}\u{1F600}\u{1F600}".into();
@@ -1955,19 +2061,45 @@ mod tests {
             "the text before the change".into(),
             Encoding::Utf16,
         )];
-        let (v, detail) = judge_d3(Encoding::Utf16, &after3, &c, None);
+        let (v, detail) = d3(Encoding::Utf16, &after3, &c, None);
         assert_eq!(v, Verdict::Error, "{detail}");
         // The reviewer's case: the change applied correctly, then a range
         // (1,0)-(1,1) on the inserted emoji line counted in code points, with
         // no `word` span reported. (1,1) fits the old, ASCII-prefixed line 1,
         // but it is a code-point boundary of the changed text: not (b).
         let mut after4 = judged(2, 0, &["p"]);
-        after4.invalid_positions = vec![Position { line: 1, character: 1 }];
+        after4.invalid[0].position = Position { line: 1, character: 1 };
         let mut c = change();
         c.after = "x\n\u{1F600}\u{1F600}\n".into();
         c.alternatives = vec![("x\nab\n".into(), "the text before the change".into(), Encoding::Utf16)];
-        let (v, detail) = judge_d3(Encoding::Utf16, &after4, &c, None);
+        let (v, detail) = d3(Encoding::Utf16, &after4, &c, None);
         assert_eq!(v, Verdict::Error, "{detail}");
+    }
+
+    #[test]
+    fn d3_and_d5_methods_leave_out_positions_a_counting_fault_explains() {
+        let (symbols, highlight) = ("textDocument/documentSymbol", "textDocument/documentHighlight");
+        // Two emoji: UTF-16 offset 3 is on no other counting's boundary,
+        // offset 1 is a boundary in code points.
+        let mut c = change();
+        c.after = "\u{1F600}\u{1F600}".into();
+        c.alternatives = vec![("abcd".into(), "the text before the change".into(), Encoding::Utf16)];
+        let mut after = judged(2, 0, &["p", "q"]);
+        after.invalid[0].position.character = 1;
+        after.invalid[1].position.character = 3;
+        after.invalid[0].method = highlight;
+        assert_eq!(Vec::from_iter(d1_methods(&after)), [highlight, symbols]);
+        assert_eq!(Vec::from_iter(d3_failures(Encoding::Utf16, &after, &c).methods), [symbols]);
+        after.invalid[1].position.character = 1;
+        assert_eq!(d3(Encoding::Utf16, &after, &c, None).0, Verdict::Error);
+        assert!(d3_failures(Encoding::Utf16, &after, &c).methods.is_empty());
+        // The same for B: (1,9) fits a wrong split, (1,1) a counting.
+        let mut j = judged_d5(&[(1, 1), (1, 9)], 0, 4);
+        j.invalid[0].method = highlight;
+        assert_eq!(Vec::from_iter(d5_failures(Encoding::Utf16, &doc_b(), &j).methods), [symbols]);
+        let j = judged_d5(&[(1, 1), (1, 5)], 0, 4);
+        assert_eq!(d5(Encoding::Utf16, &doc_b(), &j, None).0, Verdict::Error);
+        assert!(d5_failures(Encoding::Utf16, &doc_b(), &j).methods.is_empty());
     }
 
     #[test]
@@ -1975,7 +2107,7 @@ mod tests {
         // A position valid in 42 but not in 41 (the change moved it) is not
         // a fault: D3 judges only positions invalid in the changed text.
         let after = judged(4, 2, &[]);
-        let (v, detail) = judge_d3(Encoding::Utf16, &after, &change(), None);
+        let (v, detail) = d3(Encoding::Utf16, &after, &change(), None);
         assert_eq!(v, Verdict::Pass);
         assert!(
             detail.starts_with(
@@ -1984,7 +2116,7 @@ mod tests {
             "{detail}"
         );
         // Missed evidence after the change makes a pass inconclusive.
-        let (v, detail) = judge_d3(Encoding::Utf16, &after, &change(), Some("a frame was skipped"));
+        let (v, detail) = d3(Encoding::Utf16, &after, &change(), Some("a frame was skipped"));
         assert_eq!(v, Verdict::Error);
         assert!(detail.contains("it may have held a position inside a character of the changed text"), "{detail}");
     }
@@ -1992,11 +2124,11 @@ mod tests {
     #[test]
     fn d3_is_not_exercised_without_evidence() {
         // UTF-32: no offset can fall inside a character.
-        let (v, detail) = judge_d3(Encoding::Utf32, &judged(4, 2, &[]), &change(), None);
+        let (v, detail) = d3(Encoding::Utf32, &judged(4, 2, &[]), &change(), None);
         assert_eq!(v, Verdict::NotExercised);
         assert!(detail.contains("the server chose utf-32"), "{detail}");
         // No informative position judged after the change.
-        let (v, detail) = judge_d3(Encoding::Utf16, &judged(4, 0, &[]), &change(), None);
+        let (v, detail) = d3(Encoding::Utf16, &judged(4, 0, &[]), &change(), None);
         assert_eq!(v, Verdict::NotExercised);
         assert!(
             detail.contains("no position with non-ASCII text before it on its line was judged after the change"),
@@ -2004,7 +2136,7 @@ mod tests {
         );
         // Missed evidence after the change, with nothing informative, is an
         // error: the missed frame may have held an informative position.
-        let (v, _) = judge_d3(Encoding::Utf16, &judged(4, 0, &[]), &change(), Some("a frame was skipped"));
+        let (v, _) = d3(Encoding::Utf16, &judged(4, 0, &[]), &change(), Some("a frame was skipped"));
         assert_eq!(v, Verdict::Error);
     }
 
@@ -2016,7 +2148,7 @@ mod tests {
         let mut c = change();
         c.after = "\u{1F600}".repeat(7);
         c.alternatives = vec![("x".repeat(20), "the text before the change".into(), Encoding::Utf16)];
-        let (v, detail) = judge_d3(Encoding::Utf16, &after, &c, None);
+        let (v, detail) = d3(Encoding::Utf16, &after, &c, None);
         assert_eq!(v, Verdict::Fail);
         assert!(
             detail.starts_with("5 position(s) read after the change fall inside a character of version 42"),
@@ -2178,8 +2310,14 @@ mod tests {
             elsewhere: 0,
             valid: seen - invalid.len(),
             informative,
-            invalid: invalid.iter().map(|(l, c)| format!("{l}:{c}")).collect(),
-            invalid_positions: positions.clone(),
+            invalid: positions
+                .iter()
+                .map(|p| InvalidPosition {
+                    detail: format!("{}:{}", p.line, p.character),
+                    method: "textDocument/documentSymbol",
+                    position: *p,
+                })
+                .collect(),
             all_positions: positions,
             past_end: 0,
             past_end_fits: Vec::new(),
@@ -2247,7 +2385,7 @@ mod tests {
     #[test]
     fn d5_clean_passes() {
         let j = judged_d5(&[], 4, 4);
-        let (v, d) = judge_d5(Encoding::Utf16, &doc_b(), &j, None);
+        let (v, d) = d5(Encoding::Utf16, &doc_b(), &j, None);
         assert_eq!(v, Verdict::Pass);
         assert!(d.contains("informative"), "{d}");
     }
@@ -2257,7 +2395,7 @@ mod tests {
         // (1,1) is inside a character of the emoji line in UTF-16, but a boundary
         // of it in UTF-32: a counting fault, not a line-splitting fault.
         let j = judged_d5(&[(1, 1)], 3, 4);
-        let (v, d) = judge_d5(Encoding::Utf16, &doc_b(), &j, None);
+        let (v, d) = d5(Encoding::Utf16, &doc_b(), &j, None);
         assert_eq!(v, Verdict::Error);
         assert!(d.contains("can't tell"), "{d}");
     }
@@ -2265,7 +2403,7 @@ mod tests {
     #[test]
     fn d5_utf32_is_not_exercised() {
         let j = judged_d5(&[], 4, 4);
-        let (v, d) = judge_d5(Encoding::Utf32, &doc_b(), &j, None);
+        let (v, d) = d5(Encoding::Utf32, &doc_b(), &j, None);
         assert_eq!(v, Verdict::NotExercised);
         assert!(d.contains("utf-32"), "{d}");
     }
@@ -2273,7 +2411,7 @@ mod tests {
     #[test]
     fn d5_no_informative_position_is_not_exercised() {
         let j = judged_d5(&[], 0, 2);
-        let (v, d) = judge_d5(Encoding::Utf16, &doc_b(), &j, None);
+        let (v, d) = d5(Encoding::Utf16, &doc_b(), &j, None);
         assert_eq!(v, Verdict::NotExercised);
         assert!(d.contains("no position"), "{d}");
     }
@@ -2293,13 +2431,13 @@ mod tests {
         // of the spec's lines: D5 fails.
         let text = doc_b();
         let j = judged_d5(&[(1, 9), (1, 13), (3, 9), (3, 13)], 0, 4);
-        let (v, d) = judge_d5(Encoding::Utf16, &text, &j, None);
+        let (v, d) = d5(Encoding::Utf16, &text, &j, None);
         assert_eq!(v, Verdict::Fail, "{d}");
         assert!(d.contains("fits"), "{d}");
         // Offsets 1 and 5 on the same lines are in-line code-point offsets: a
         // counting fault may explain them, so D5 can't blame the split.
         let j = judged_d5(&[(1, 1), (1, 5), (3, 1), (3, 5)], 0, 4);
-        let (v, d) = judge_d5(Encoding::Utf16, &text, &j, None);
+        let (v, d) = d5(Encoding::Utf16, &text, &j, None);
         assert_eq!(v, Verdict::Error, "{d}");
         assert!(d.contains("can't tell"), "{d}");
     }

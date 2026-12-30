@@ -139,6 +139,7 @@ the bug or establish that the previous one was fixed.
 
 | Check | What a code identifies |
 | --- | --- |
+| D1, D3, D5 (development build) | The LSP method that supplied a failing position, such as `textDocument/publishDiagnostics`. D1 covers both documents and mutation. D3 records only methods that show a change was applied incorrectly. D5 records only those that show incorrect line splitting. |
 | D4 (development build) | The prefix identifies the request about a closed file (`closed`), a file on disk that was never opened (`disk`), a nonexistent file (`missing`), or the final plain request (`plain`). The suffix is `unanswered` or `server-lost`. |
 | D6 (development build) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
 | F1 (development build) | Bytes outside a frame (`stray-bytes`), an invalid or unfinished header (`bad-header`), invalid JSON in the body (`invalid-json`) or a body that ended early (`truncated-body`). F1 records all kinds observed across the run, even when the detail shows only the first in each scenario. |
@@ -156,7 +157,17 @@ the bug or establish that the previous one was fixed.
 | R2 (development build) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
 | R4 (development build) | Which [request ID](design.md#capabilities-and-robustness) lacked an exact match in a reply. The eight probes are `zero`, `minus-one`, `max-integer`, `min-integer`, `empty-string`, `long-string`, `non-ascii-string` and `numeric-string`. |
 
-For example, if a request about a closed file times out while the server keeps running with
+Suppose D3 failed on diagnostics in the reference run. In the next run, document symbols also
+carry positions that fit only the old text. The comparison exits 1 and shows the additional method.
+
+```console
+NEW FAILURE  D3   MUST    FAIL -> FAIL (new: textDocument/documentSymbol)
+```
+
+Multiple bad positions from one method count once per check. A new position from the same method
+can change the detail without changing the comparison. Keep the full reports to investigate it.
+
+If a request about a closed file times out while the server keeps running with
 its output open, D4 records `closed:unanswered`. If lspcheck sees the process exit or its output
 close after `didClose`, D4 records `closed:server-lost` whether the write succeeded or failed.
 A closed pipe alone cannot establish a process exit.

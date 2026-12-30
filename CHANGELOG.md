@@ -7,11 +7,15 @@ are ready to rerun the reference server and export a new baseline with the next 
 
 ### Added
 
+- [`lspcheck baseline --confirm`](docs/portable-baselines.md#confirm-repeat-runs) checks another
+  run of the reference server before writing a baseline. Repeat the flag for more runs.
+  A change in setup, verdicts, failure causes or K1 coverage exits 2 and leaves the output untouched.
 - `lspcheck compare --require-k1-coverage` lets CI require K1 to recheck every method in the
   baseline. Missing methods make the comparison incomplete even if K1 passes on the rest.
   Both runs must record at least one method. The default and `--strict` behaviour are unchanged.
 - `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
-  on ten more checks. D4 identifies the unanswered request and whether the server exited or
+  on 13 more checks. D1, D3 and D5 identify each method that supplied a failing position.
+  D4 identifies the unanswered request and whether the server exited or
   closed its output. L3 distinguishes a second `initialize` from the probe that follows it.
   L4 distinguishes a wrong or missing `shutdown` reply from an exit after a valid reply.
   D6 identifies which selection range rule failed. F1 records each kind of framing problem,
@@ -21,9 +25,9 @@ are ready to rerun the reference server and export a new baseline with the next 
   R2 distinguishes an unexpected result, a malformed reply, silence and a server exit. It also
   identifies whether the failure occurred on the invalid request or the follow-up probe.
   R4 identifies which unusual request IDs went unanswered.
-- A new D6, F1 or L4 cause fails CI by default. New D4, L1, L3, L6, L7, R2 and R4 causes affect the exit
-  status with `--strict`. Rerun the reference server and export a fresh portable baseline to
-  record the new codes.
+- A new D1, D3, D5, D6, F1 or L4 cause fails CI by default. New D4, L1, L3, L6, L7, R2 and R4
+  causes affect the exit status with `--strict`. Rerun the reference server and export a fresh
+  portable baseline to record the new codes.
 
 ### Fixed
 

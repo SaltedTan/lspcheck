@@ -339,7 +339,7 @@ fn the_clean_standin_passes_every_check() {
     expect(&r, "R3", "pass");
     expect(&r, "R2", "pass");
     expect(&r, "R4", "pass");
-    for id in ["F1", "L6", "L7", "R4"] {
+    for id in ["D1", "D3", "D5", "F1", "L6", "L7", "R4"] {
         assert!(result_row(&r, id).get("causes").is_none());
     }
     assert_eq!(r.status, 0, "{}", r.stdout);
@@ -3013,6 +3013,41 @@ fn positions_spelled_as_decimals_are_lawful() {
     only_fails(&r, &[]);
 }
 
+/// Asserts the methods D1, D3 and D5 record as causes: `None` where the
+/// check didn't fail, so the report must have no `causes` at all.
+fn position_causes(run: &Run, expected: [(&str, Option<&[&str]>); 3]) {
+    for (id, methods) in expected {
+        let row = result_row(run, id);
+        assert_eq!(row["verdict"] == "fail", methods.is_some(), "{id}\n{}", run.stdout);
+        assert_eq!(row.get("causes"), methods.map(|m| serde_json::json!(m)).as_ref(), "{id}\n{}", run.stdout);
+    }
+}
+
+const PUBLISH: &str = "textDocument/publishDiagnostics";
+const SYMBOLS: &str = "textDocument/documentSymbol";
+
+#[test]
+fn position_causes_leave_out_methods_only_another_check_blames() {
+    // The duplicate symbols fail D1, but a counting fault explains them. Only
+    // the mislabelled diagnostics show the change wasn't applied.
+    let only = ["--only", "D1,D3,D5"];
+    let r = run(&["--fault", "mislabelled-diagnostics", "--fault", "invalid-duplicate-symbols"], &only);
+    position_causes(&r, [("D1", Some(&[SYMBOLS, PUBLISH])), ("D3", Some(&[PUBLISH])), ("D5", None)]);
+    // The miscounted change fails D1 in more methods than the wrong line
+    // split does, and leaves D3 inconclusive.
+    let r = run(&["--fault", "lf-only-lines", "--fault", "codepoint-changes"], &only);
+    expect(&r, "D3", "error");
+    let split: &[&str] = &[SYMBOLS, "textDocument/foldingRange", PUBLISH];
+    let all: &[&str] = &[
+        "textDocument/documentHighlight",
+        SYMBOLS,
+        "textDocument/foldingRange",
+        PUBLISH,
+        "textDocument/selectionRange",
+    ];
+    position_causes(&r, [("D1", Some(all)), ("D3", None), ("D5", Some(split))]);
+}
+
 #[test]
 fn positions_spelled_as_decimals_inside_a_character_fail_d1() {
     // Code-point counting, spelled as decimals: the positions are judged as
@@ -3077,6 +3112,11 @@ fn splitting_lines_the_wrong_way_fails_d1_and_d5() {
         assert_eq!(r.status, 1, "D1, D5 and D6 are MUST checks");
         assert!(r.stdout.contains("under a line split the spec doesn't allow"), "{name}\n{}", r.stdout);
         assert!(r.stdout.contains(split), "{name}: {split}\n{}", r.stdout);
+        if name == "lf-only-lines" {
+            // The detail's three examples are all diagnostics.
+            let methods: &[&str] = &[SYMBOLS, "textDocument/foldingRange", PUBLISH];
+            position_causes(&r, [("D1", Some(methods)), ("D3", None), ("D5", Some(methods))]);
+        }
     }
 }
 
@@ -3091,6 +3131,8 @@ fn a_change_the_server_doesnt_apply_fails_d1_and_d3() {
     only_fails(&r, &["D1", "D3", "D6"]);
     assert_eq!(r.status, 1, "D1, D3 and D6 are MUST checks");
     assert!(r.stdout.contains("(fits the text before the change)"), "{}", r.stdout);
+    let methods: &[&str] = &[SYMBOLS, PUBLISH];
+    position_causes(&r, [("D1", Some(methods)), ("D3", Some(methods)), ("D5", None)]);
 }
 
 #[test]
@@ -3112,6 +3154,7 @@ fn diagnostics_of_the_previous_text_labelled_with_the_new_version_fail_d1_and_d3
     let r = fault("mislabelled-diagnostics");
     only_fails(&r, &["D1", "D3"]);
     assert_eq!(r.status, 1, "D1 and D3 are MUST checks");
+    position_causes(&r, [("D1", Some(&[PUBLISH])), ("D3", Some(&[PUBLISH])), ("D5", None)]);
 }
 
 #[test]
@@ -3136,6 +3179,7 @@ fn code_point_positions_after_a_correct_change_are_a_counting_fault() {
     // so D6 fails too.
     let r = fault("codepoint-positions-after-change");
     passes_except(&r, &[("D1", "fail"), ("D3", "error"), ("D5", "error"), ("D6", "fail")]);
+    position_causes(&r, [("D1", Some(&[PUBLISH])), ("D3", None), ("D5", None)]);
     assert_eq!(r.status, 1, "D1 is a MUST check");
     assert!(r.stdout.contains("can't tell a change-handling fault from a counting fault; see D1"), "{}", r.stdout);
 }
@@ -3164,6 +3208,7 @@ fn positions_in_a_duplicate_response_are_judged_too() {
     // doesn't judge it at all.)
     let r = fault("invalid-duplicate-symbols");
     passes_except(&r, &[("D1", "fail"), ("J2", "fail"), ("D3", "error")]);
+    position_causes(&r, [("D1", Some(&[SYMBOLS])), ("D3", None), ("D5", None)]);
     assert!(r.stdout.contains("can't tell a change-handling fault from a counting fault"), "{}", r.stdout);
 }
 
@@ -3173,6 +3218,7 @@ fn utf32_positions_leave_d1_not_exercised() {
     let r = fault("utf32-encoding");
     passes_except(&r, &[("D1", "not-exercised"), ("D3", "not-exercised"), ("D5", "not-exercised")]);
     assert!(r.stdout.contains("the server chose utf-32"), "{}", r.stdout);
+    position_causes(&r, [("D1", None), ("D3", None), ("D5", None)]);
 }
 
 #[test]
@@ -3181,9 +3227,11 @@ fn a_frame_skipped_after_didopen_makes_a_d1_pass_inconclusive() {
     // positions; D1 can't pass.
     let r = run(&["--fault", "big-frame-on-open"], &["--max-frame-mib", "1"]);
     expect(&r, "D1", "error");
+    assert!(result_row(&r, "D1").get("causes").is_none());
     // A position seen inside a character still fails.
     let r = run(&["--fault", "big-frame-on-open", "--fault", "codepoint-positions"], &["--max-frame-mib", "1"]);
     expect(&r, "D1", "fail");
+    assert_eq!(result_row(&r, "D1")["causes"], serde_json::json!([SYMBOLS, PUBLISH]));
     // Within the limit, the same server passes.
     only_fails(&fault("big-frame-on-open"), &[]);
 }
@@ -4499,6 +4547,9 @@ fn a_position_inside_a_character_of_a_mutated_text_fails_d1() {
     let mutation = &d1[d1.find("FAIL in the mutation scenario: ").expect(&d1)..];
     assert!(mutation.contains("position(s) fall inside a character, counted in UTF-16 code units"), "{d1}");
     assert!(mutation.contains(": case ") && mutation.contains("(on a boundary if counted in code points)"), "{d1}");
+    // Only the mutation scenario sees symbols inside a character. The
+    // documents scenario's diagnostics alone fail D1 without `--mutate`.
+    assert_eq!(result_row(&r, "D1")["causes"], serde_json::json!([SYMBOLS, PUBLISH]));
     expect(&r, "M1", "pass");
     expect(&r, "M2", "pass");
 }
@@ -6254,6 +6305,33 @@ fn compare_l1_catches_a_new_reply_to_a_notification() {
 }
 
 #[test]
+fn compare_catches_another_method_with_invalid_positions() {
+    for (id, old, new, method) in [
+        ("D1", "mislabelled-diagnostics", "ignore-changes", SYMBOLS),
+        ("D3", "mislabelled-diagnostics", "ignore-changes", SYMBOLS),
+        ("D5", "crlf-two-breaks", "no-lone-cr", "textDocument/foldingRange"),
+    ] {
+        let before = run(&["--fault", old], &["--only", id]);
+        let after = run(&["--fault", new], &["--only", id]);
+        for r in [&before, &after] {
+            expect(r, id, "fail");
+        }
+        for (a, b, expected) in [(&before, &after, 1), (&after, &before, 0)] {
+            let compact = serde_json::from_str(&portable(&a.report).0).unwrap();
+            for reference in [&a.report, &compact] {
+                let (status, out, err) = compare_reports(reference, &b.report, &[]);
+                assert_eq!(status, expected, "{id}: {out}\n{err}");
+                if expected == 1 {
+                    assert!(compare_row(&out, "NEW").contains(&format!("(new: {method})")), "{out}");
+                } else {
+                    assert_eq!(out, "1 known failure\n");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn compare_d6_catches_a_new_parent_containment_failure() {
     new_probe_failure("D6", "selection-short", "selection-parent-inside", "parent-containment", 1);
 }
@@ -6708,6 +6786,61 @@ fn portable(report: &Value) -> (String, String) {
     let out = run_baseline(&input, &output);
     assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
     (std::fs::read_to_string(output).unwrap(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn baseline_confirms_every_repeat_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("reference.json");
+    let second = dir.path().join("second.json");
+    let third = dir.path().join("PRIVATE.json");
+    let output = dir.path().join("baseline.json");
+    let original = run(&["--fault", "reply-twice"], &["--only", "J2,L4"]).report;
+    let (bytes, summary) = portable(&original);
+    std::fs::write(&reference, original.to_string()).unwrap();
+    let mut repeat = original.clone();
+    repeat["results"][0]["detail"] = "PRIVATE".into();
+    repeat["results"].as_array_mut().unwrap().reverse();
+    std::fs::write(&second, repeat.to_string()).unwrap();
+    let confirm = |last: &std::path::Path| {
+        let mut cmd = Command::new(LSPCHECK);
+        cmd.arg("baseline")
+            .arg(&reference)
+            .arg("--confirm")
+            .arg(&second)
+            .arg("--confirm")
+            .arg(last)
+            .arg("--output")
+            .arg(&output);
+        output_with_watchdog(&mut cmd)
+    };
+    let alias = dir.path().join("alias.json");
+    std::fs::hard_link(&second, &alias).unwrap();
+    for repeated in [&reference, &second, &alias] {
+        let out = confirm(repeated);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("separate report"));
+        assert!(!output.exists());
+    }
+    for (input, expected) in [
+        ("PRIVATE".to_owned(), "invalid JSON"),
+        (bytes.clone(), "expected schema"),
+        (original.to_string().replace("duplicate-reply", "unsent-id"), "J2"),
+    ] {
+        std::fs::write(&third, input).unwrap();
+        let out = confirm(&third);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(err.contains("--confirm 2") && err.contains(expected) && !err.contains("PRIVATE"), "{err}");
+        assert!(out.stdout.is_empty() && !output.exists());
+    }
+    std::fs::write(&third, original.to_string()).unwrap();
+    let out = confirm(&third);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), bytes);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), summary);
+    assert_eq!(confirm(&third).status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(output).unwrap(), bytes);
 }
 
 #[test]

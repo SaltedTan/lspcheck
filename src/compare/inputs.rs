@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 const FORMAT: u32 = 1;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 pub(crate) struct Inputs {
     format: u32,
     startup_timeout_ms: u128,
@@ -24,7 +24,7 @@ pub(crate) struct Inputs {
     mutation: Option<Object<Mutation>>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq)]
 struct Mutation {
     steps: u64,
     operators: Vec<String>,
@@ -40,6 +40,10 @@ struct Mutation {
 }
 
 impl Inputs {
+    pub(super) fn allows_mutation_request(&self, method: &str) -> bool {
+        self.mutation.as_ref().is_some_and(|Object(m)| m.requests.iter().any(|r| r == method))
+    }
+
     pub(crate) fn record(cfg: &Config, ran_mutation: bool) -> Self {
         let mutation = cfg.mutation.as_ref().filter(|_| ran_mutation).map(|m| {
             let requests = m.requests.clone().unwrap_or_else(capabilities::methods);
@@ -110,7 +114,7 @@ impl Mutation {
 // Read only the format on the first pass. Future formats may give familiar
 // fields different types. Decode known inputs directly from the original
 // JSON so duplicate fields can't be lost in a map.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 pub(super) struct Header {
     format: u32,
     #[serde(skip)]

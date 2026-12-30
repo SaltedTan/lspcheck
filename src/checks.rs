@@ -1706,6 +1706,13 @@ impl Ctx<'_> {
         }
     }
 
+    /// Record every method that supplied a failing position.
+    fn method_causes(&mut self, methods: BTreeSet<&'static str>) {
+        for method in methods {
+            self.cause(method);
+        }
+    }
+
     /// Every cause D6 found in `replies`, however few its detail names.
     fn selection_causes(&mut self, replies: &[documents::SelectionReply]) {
         for code in replies.iter().flat_map(|r| &r.causes) {
@@ -4303,7 +4310,7 @@ async fn documents(ctx: &mut Ctx<'_>) {
                 });
             }
             sources.push(Source {
-                method: PUBLISH_DIAGNOSTICS.into(),
+                method: PUBLISH_DIAGNOSTICS,
                 found: text::positions(PUBLISH_DIAGNOSTICS, &params, None),
                 asked_at: None,
                 read_at: *at,
@@ -4323,7 +4330,7 @@ async fn documents(ctx: &mut Ctx<'_>) {
         for (at, m) in answers {
             let Kind::Response { outcome: Outcome::Result(result), .. } = &m.kind else { continue };
             sources.push(Source {
-                method: a.method.into(),
+                method: a.method,
                 found: text::positions(a.method, &a.params, Some(result)),
                 asked_at: Some(a.at),
                 read_at: *at,
@@ -4345,6 +4352,7 @@ async fn documents(ctx: &mut Ctx<'_>) {
         false => (verdict, format!("{detail}; {}", notes.join("; "))),
     };
     ctx.report_judged("D1", opened_at, end, |why| with_notes(documents::judge_d1(encoding, &judged, why)));
+    ctx.method_causes(documents::d1_methods(&judged));
     ctx.report_judged("D2", opened_at, end, |why| with_notes(documents::judge_d2(&docs, &published, why)));
     if let Some(detail) = change_failed {
         // The `didChange` didn't reach the server: D3 is an error. D1 and D2
@@ -4380,9 +4388,11 @@ async fn documents(ctx: &mut Ctx<'_>) {
                 let after = documents::judge_positions_where(encoding, &docs[..1], &sources, |s| {
                     documents::only_after(&docs[0], s, change.at)
                 });
+                let failures = documents::d3_failures(encoding, &after, &change);
                 ctx.report_judged("D3", change.at, end, |why| {
-                    with_notes(documents::judge_d3(encoding, &after, &change, why))
+                    with_notes(documents::judge_d3(encoding, &after, &failures, why))
                 });
+                ctx.method_causes(failures.methods);
             }
         }
     }
@@ -4395,9 +4405,11 @@ async fn documents(ctx: &mut Ctx<'_>) {
         let b_docs: Vec<OpenDoc> = docs.iter().filter(|d| documents::same_uri(&d.uri, &b_uri)).cloned().collect();
         let judged_b =
             documents::judge_positions_where(encoding, &b_docs, &sources, |s| about_b(s) && s.read_at < b_end);
+        let failures = documents::d5_failures(encoding, &b_text, &judged_b);
         ctx.report_judged("D5", b_opened_at, b_end, |why| {
-            with_notes(documents::judge_d5(encoding, &b_text, &judged_b, why))
+            with_notes(documents::judge_d5(encoding, &judged_b, &failures, why))
         });
+        ctx.method_causes(failures.methods);
     }
     // D6: selectionRange replies about open documents, judged against the
     // request's own positions with D1's candidate rule: the text current
@@ -5352,7 +5364,7 @@ impl Extended {
         let before = self.positions.invalid.len();
         documents::judge_source(&mut self.positions, self.encoding, &self.docs, source);
         if let Some(case) = case.filter(|_| self.positions.invalid.len() > before) {
-            self.troubles.push(Trouble::new(case, "D1", Verdict::Fail, source.method.clone()));
+            self.troubles.push(Trouble::new(case, "D1", Verdict::Fail, source.method));
         }
     }
 
@@ -5386,7 +5398,7 @@ impl Extended {
                     self.published_cases.push(case);
                 }
                 let source = Source {
-                    method: PUBLISH_DIAGNOSTICS.into(),
+                    method: PUBLISH_DIAGNOSTICS,
                     found: text::positions(PUBLISH_DIAGNOSTICS, &params, None),
                     asked_at: None,
                     read_at: at,
@@ -5415,7 +5427,7 @@ impl Extended {
                 continue;
             }
             let source = Source {
-                method: a.method.into(),
+                method: a.method,
                 found: text::positions(a.method, &a.params, Some(result)),
                 asked_at: Some(a.at),
                 read_at: at,
@@ -7336,6 +7348,7 @@ fn judge_extended(ctx: &mut Ctx<'_>, ext: &mut Extended, asked: &[StepRequest], 
     let encoding = ext.encoding;
     let ext = &*ext;
     ctx.report_judged("D1", opened_at, end, |why| documents::judge_d1(encoding, &ext.positions, why));
+    ctx.method_causes(documents::d1_methods(&ext.positions));
     ctx.report_judged("D2", opened_at, end, |why| documents::judge_d2(&ext.docs, &ext.published, why));
     if asked.iter().any(|a| a.method == SELECTION_RANGE) {
         ctx.report_judged("D6", opened_at, end, |why| documents::judge_d6(&ext.selection, why));
@@ -11568,6 +11581,71 @@ while (message := read()) is not None:
 
     fn scenario_run(name: &'static str, results: Vec<CheckResult>) -> ScenarioRun {
         ScenarioRun { name, results, observed: None, transcript: None, mutation: None }
+    }
+
+    #[test]
+    fn d1_combines_the_methods_only_failing_scenarios_recorded() {
+        let (symbols, publish) = ("textDocument/documentSymbol", PUBLISH_DIAGNOSTICS);
+        let d1 = |scenario, methods: &[&str]| {
+            let verdict = if methods.is_empty() { Verdict::Pass } else { Verdict::Fail };
+            let mut r = result(scenario, "D1", verdict, "");
+            r.causes = methods.iter().map(|m| m.to_string()).collect();
+            scenario_run(scenario, vec![r])
+        };
+        for (own, theirs, combined) in [
+            (&[publish][..], &[symbols][..], &[symbols, publish][..]),
+            (&[], &[symbols], &[symbols]),
+            (&[publish], &[], &[publish]),
+            (&[], &[], &[]),
+        ] {
+            let mut runs = vec![d1("documents", own), d1(MUTATION, theirs)];
+            combine_extended(&mut runs);
+            assert_eq!(Vec::from_iter(&runs[0].results[0].causes), combined);
+        }
+    }
+
+    #[test]
+    fn position_causes_are_the_methods_whose_positions_are_judged() {
+        // Every shape `text::positions` reads, whatever the method.
+        let range = json!({"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}});
+        let params =
+            json!({"textDocument": {"uri": "file:///a"}, "uri": "file:///a", "diagnostics": [{"range": range}]});
+        let one = json!({
+            "uri": "file:///a", "range": range, "selectionRange": range, "position": range["start"],
+            "startLine": 0, "startCharacter": 0, "ranges": [range],
+        });
+        let shapes = [one.clone(), json!([one]), json!({"items": [one]})];
+        let judged = |method: &str| {
+            let found = shapes.iter().flat_map(|r| text::positions(method, &params, Some(r)));
+            found.into_iter().any(|f| !f.at.is_empty())
+        };
+        let caps: serde_json::Map<String, Value> = [
+            "documentSymbol",
+            "foldingRange",
+            "documentLink",
+            "codeLens",
+            "inlayHint",
+            "documentFormatting",
+            "diagnostic",
+            "hover",
+            "documentHighlight",
+            "selectionRange",
+        ]
+        .iter()
+        .map(|c| (format!("{c}Provider"), json!(true)))
+        .collect();
+        let asked = document_requests(&json!(caps), "file:///a", &documents::doc_a(), Encoding::Utf16);
+        let asked: Vec<&str> = asked.iter().map(|(method, _)| *method).collect();
+        assert_eq!(asked.len(), caps.len());
+        let model = metamodel::model();
+        let methods = model.requests.keys().chain(model.notifications.keys()).map(String::as_str);
+        for method in methods.chain(["PRIVATE"]) {
+            let read = judged(method);
+            let documents = read && (method == PUBLISH_DIAGNOSTICS || asked.contains(&method));
+            let mutation = read && (method == PUBLISH_DIAGNOSTICS || capabilities::methods().contains(&method));
+            assert_eq!(documents::is_position_method(method, true), documents || mutation, "{method}");
+            assert_eq!(documents::is_position_method(method, false), documents, "{method}");
+        }
     }
 
     #[test]
