@@ -14,7 +14,7 @@ the server over stdio after `--`. For example, with basedpyright installed, try 
 
 ```console
 $ lspcheck --only L1,L2 -- basedpyright-langserver --stdio
-lspcheck 0.12.0 — basedpyright-langserver --stdio
+lspcheck 0.13.0 — basedpyright-langserver --stdio
   FAIL  L1  SHOULD  Before initialize, a request gets ServerNotInitialized (-32002) and a notification no reply
                      got result "[]" instead of ServerNotInitialized
   PASS  L2  MUST    initialize returns capabilities and an offered position encoding
@@ -39,7 +39,7 @@ distribution. On Linux or macOS:
 # The subshell stops at the first failure, such as a checksum mismatch, without closing your shell.
 (
   set -eu
-  v=0.12.0 target=x86_64-unknown-linux-musl  # or aarch64-unknown-linux-musl, x86_64-apple-darwin,
+  v=0.13.0 target=x86_64-unknown-linux-musl  # or aarch64-unknown-linux-musl, x86_64-apple-darwin,
                                              # aarch64-apple-darwin
   base=https://github.com/SaltedTan/lspcheck/releases/download/v$v
   curl -fsSLO "$base/lspcheck-$v-$target.tar.gz" -O "$base/SHA256SUMS"
@@ -54,19 +54,19 @@ then extract it and put `lspcheck.exe` on your `PATH`.
 
 Each archive also carries build provenance from the release workflow, which the GitHub CLI can check. Run this where
 you downloaded the archive, substituting your platform's archive name:
-`gh attestation verify lspcheck-0.12.0-x86_64-unknown-linux-musl.tar.gz --repo SaltedTan/lspcheck`.
+`gh attestation verify lspcheck-0.13.0-x86_64-unknown-linux-musl.tar.gz --repo SaltedTan/lspcheck`.
 
 To build from source instead, with Rust 1.99 or later:
 
 ```sh
-cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.12.0
+cargo install --locked --git https://github.com/SaltedTan/lspcheck --tag v0.13.0
 ```
 
 ### In CI
 
 The [GitHub Actions example](examples/ci/README.md) compares a pull request with a reviewed portable
-baseline from its base commit. If you use v0.11.0,
-[add a fresh baseline before switching the workflow](examples/ci/README.md#upgrade-to-v0120).
+baseline from its base commit. Both CI examples pin v0.12.0. To detect new D6, L1 and R2 causes,
+[add a fresh baseline before switching the comparison workflow to v0.13.0](examples/ci/README.md#upgrade-to-v0130).
 
 To check a server directly on x86-64 Linux, pin a version and its checksum as shown below. The
 [changelog](CHANGELOG.md) lists changes to the checks. The job fails when a `MUST` check fails
@@ -106,13 +106,12 @@ comparison you can also pass `reference.json` directly to `compare`.
 The comparison matches checks by ID. A new `MUST` failure fails the job even if another check was fixed.
 Use `--strict` to include new `SHOULD` and `POLICY` failures too. A new
 [failure cause](docs/regression-comparison.md#failure-causes) counts even when the check already failed.
-Version 0.12.0 tracks causes for J2, J4, J5, K1, K2, L5 and R1.
-For example, if a server used to return the wrong error for malformed JSON and now exits,
-`compare --strict` flags the exit as a new R1 failure.
+Version 0.13.0 adds D6, L1 and R2 to J2, J4, J5, K1, K2, L5 and R1.
 
-The development build also tracks D6, L1 and R2. If a server used to return too few selection
-ranges and now returns a parent range that excludes its child, `compare` flags a new D6 failure
-even without `--strict`.
+For example, if a server used to return too few selection ranges and now returns a parent range
+that excludes its child, `compare` flags a new D6 failure and exits 1. If the server used to accept
+invalid parameters and now exits, `compare` reports a new R2 failure. Use `--strict` to make that
+`POLICY` failure affect the exit status.
 
 Since v0.11.0, K1 tracks failures by method. If an advertised completion request starts returning
 `MethodNotFound`, CI catches it even when hover already failed K1. If the server stops advertising
@@ -460,7 +459,7 @@ This run used basedpyright 1.40.2. Request counts and timings can vary between r
 
 ```console
 $ lspcheck -- basedpyright-langserver --stdio
-lspcheck 0.12.0 — basedpyright-langserver --stdio
+lspcheck 0.13.0 — basedpyright-langserver --stdio
   PASS  F1  MUST    Every byte on stdout belongs to a well-formed frame
   PASS  F2  MUST    Content-Length counts the body's bytes, not its characters
   PASS  F3  MUST    Input split across writes, down to single header bytes, is read
@@ -517,7 +516,7 @@ lspcheck 0.12.0 — basedpyright-langserver --stdio
   FAIL  R2  POLICY  A request with parameters of the wrong types gets an error response (InvalidParams preferred), and the server keeps serving
                      textDocument/hover returned a result for parameters of the wrong types: "null"
   PASS  R3  POLICY  A large document (default 4 MiB, configurable) is accepted or refused without the server failing
-                     answered a plain request after 0.005 s following didOpen of a 4 MiB document
+                     answered a plain request after 0.004 s following didOpen of a 4 MiB document
   PASS  R4  POLICY  Unusual but valid request ids round-trip exactly: 0, negative, the 32-bit extremes, an empty string, a long string, a non-ASCII string
                      all 8 requests got responses with their exact ids
   SKIP  M1  POLICY  The server doesn't exit, or close its output, while its source is mutated or being restored

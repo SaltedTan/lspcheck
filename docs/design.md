@@ -34,9 +34,8 @@ reads a portable baseline from the pull request's base commit.
 v0.11.0 records K1 failures by method and compares
 [which methods K1 judged](regression-comparison.md#k1-method-coverage) across runs.
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
-reports and portable baselines. The CI example pins this release and shows how to
-[upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D6, L1 and R2 in both formats.
+reports and portable baselines. v0.13.0 adds causes for D6, L1 and R2 in both formats.
+The CI guide shows how to [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0130).
 See the [changelog](../CHANGELOG.md) for changes by release.
 
 ## Purpose
