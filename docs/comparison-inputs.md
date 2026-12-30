@@ -92,6 +92,16 @@ the same truncated frame. One mutation run exercised D1 and two didn't. To check
 above, use a default run where F1 passed as the baseline and one where F1 failed as the
 current report. Keep all reports, including those that couldn't be exported.
 
+The three mutation reports illustrate why a successful comparison alone can't establish stability.
+Using one of the `N/E` runs as the reference and the `PASS` run as the repeat, `compare` showed
+a gain and exited 0. The development build [refused the export](portable-baselines.md#confirm-repeat-runs)
+in either order. Here the first report had no informative D1 positions.
+
+```console
+$ lspcheck baseline reference.json --confirm repeat.json --output baseline.json
+lspcheck baseline: --confirm 1: D1 differs (N/E vs PASS)
+```
+
 ## Method coverage and document requests
 
 K1 can pass on both releases even when it judges fewer methods. For example, with the

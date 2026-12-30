@@ -112,6 +112,10 @@ The [development build](CONTRIBUTING.md#run-your-first-check) shows recorded cau
 [first fails](docs/regression-comparison.md#worked-example). For example, `duplicate-reply` on J2
 means the server answered the same request twice.
 
+If coverage varies between runs, [check a second reference run](docs/portable-baselines.md#confirm-repeat-runs)
+before accepting a baseline. In the development build, add `--confirm repeat.json` to the
+`baseline` command above. If the runs disagree, it exits 2 without creating the file.
+
 The development build also tracks causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4.
 If diagnostics already contained invalid positions and document symbols start returning them too,
 D1 reports `textDocument/documentSymbol` as a new cause and the comparison exits 1.

@@ -31,6 +31,30 @@ These stay visible. Keep the baseline on the target branch or in a protected art
 separately from the changes they accept. Automatically refreshing the baseline after a failure would
 accept the regression.
 
+## Confirm repeat runs
+
+The development build can check whether a result repeats before you accept it. Run the same
+reference server again with the same flags and a fresh `--json` path each time. For mutation runs,
+set the same `--mutation-seed`. Pass one `--confirm` per additional full report.
+
+```sh
+lspcheck baseline reference.json --confirm second.json --confirm third.json --output baseline.json
+```
+
+Each report must qualify for export on its own. All runs must agree on the recorded server command,
+profile path, OS, architecture, [run settings](regression-comparison.md#run-settings), mutation plan
+and check selection. The verdicts, failure causes, K1 methods and K1 mutation failure flag must also
+match. Row order, the order of cause and method lists, timings and detail text can vary.
+
+The first mismatch exits 2 without writing a file. The message identifies the repeat by number.
+Even a gain in coverage can reveal [an intermittent result](comparison-inputs.md#repeat-the-gopls-checks).
+Investigate the difference before choosing a reference. If all runs agree, you get the same file
+and summary as exporting the first report alone.
+
+The command rejects a second path to the same file, including a hard link. A copy can still pass.
+Only you can check that each file came from a fresh run and that the server binary, profile contents
+and workspace stayed the same. The command and profile path stay out of the baseline.
+
 ## What goes into the file
 
 | Field | Value |

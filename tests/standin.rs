@@ -6789,6 +6789,61 @@ fn portable(report: &Value) -> (String, String) {
 }
 
 #[test]
+fn baseline_confirms_every_repeat_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = dir.path().join("reference.json");
+    let second = dir.path().join("second.json");
+    let third = dir.path().join("PRIVATE.json");
+    let output = dir.path().join("baseline.json");
+    let original = run(&["--fault", "reply-twice"], &["--only", "J2,L4"]).report;
+    let (bytes, summary) = portable(&original);
+    std::fs::write(&reference, original.to_string()).unwrap();
+    let mut repeat = original.clone();
+    repeat["results"][0]["detail"] = "PRIVATE".into();
+    repeat["results"].as_array_mut().unwrap().reverse();
+    std::fs::write(&second, repeat.to_string()).unwrap();
+    let confirm = |last: &std::path::Path| {
+        let mut cmd = Command::new(LSPCHECK);
+        cmd.arg("baseline")
+            .arg(&reference)
+            .arg("--confirm")
+            .arg(&second)
+            .arg("--confirm")
+            .arg(last)
+            .arg("--output")
+            .arg(&output);
+        output_with_watchdog(&mut cmd)
+    };
+    let alias = dir.path().join("alias.json");
+    std::fs::hard_link(&second, &alias).unwrap();
+    for repeated in [&reference, &second, &alias] {
+        let out = confirm(repeated);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("separate report"));
+        assert!(!output.exists());
+    }
+    for (input, expected) in [
+        ("PRIVATE".to_owned(), "invalid JSON"),
+        (bytes.clone(), "expected schema"),
+        (original.to_string().replace("duplicate-reply", "unsent-id"), "J2"),
+    ] {
+        std::fs::write(&third, input).unwrap();
+        let out = confirm(&third);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(err.contains("--confirm 2") && err.contains(expected) && !err.contains("PRIVATE"), "{err}");
+        assert!(out.stdout.is_empty() && !output.exists());
+    }
+    std::fs::write(&third, original.to_string()).unwrap();
+    let out = confirm(&third);
+    assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), bytes);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), summary);
+    assert_eq!(confirm(&third).status.code(), Some(2));
+    assert_eq!(std::fs::read_to_string(output).unwrap(), bytes);
+}
+
+#[test]
 fn portable_baseline_records_failures_without_private_details() {
     let mut reference = run(&["--fault", "reply-twice"], &["--only", "J2,L3,L4"]).report;
     let (bytes, summary) = portable(&reference);

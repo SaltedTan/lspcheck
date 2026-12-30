@@ -36,8 +36,9 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats. Comparisons show the
-recorded causes when a check first fails and any additional causes when it fails again.
+The development build can [confirm repeat runs](portable-baselines.md#confirm-repeat-runs) before baseline export.
+It adds causes for D1, D3, D4, D5, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats.
+Comparisons show the recorded causes when a check first fails and additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
 
@@ -867,7 +868,10 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
 - [`lspcheck baseline REFERENCE.json --output BASELINE.json`](portable-baselines.md) projects a reviewed
   report into `lspcheck-baseline-v1`. The [exporter](../src/compare/baseline.rs) checks the local version
   and catalogue, validates the public settings and rejects errors and interrupted runs. It publishes a
-  complete file at a new path. The portable reader rejects unexpected fields even in nested objects.
+  complete file at a new path. With `--confirm`, it validates each additional full report and requires
+  the same recorded setup and evidence in catalogue order before discarding private fields.
+  It compares one repeat at a time and stops at the first difference. The portable reader rejects
+  unexpected fields even in nested objects.
 - [`lspcheck compare [OPTIONS] BASELINE.json CURRENT.json`](regression-comparison.md) reads a full report
   or portable baseline and a full current report offline before any server or runtime setup.
   [The comparator](../src/compare.rs) validates the recorded

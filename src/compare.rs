@@ -740,11 +740,15 @@ fn compare_with_options(baseline: &Report, current: &Report, options: Options) -
     })
 }
 
-fn read(path: &Path) -> Result<String, String> {
+fn open_report(path: &Path) -> Result<std::fs::File, String> {
     if !path.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("expected a regular file".into());
     }
-    std::fs::read_to_string(path).map_err(|e| e.to_string())
+    std::fs::File::open(path).map_err(|e| e.to_string())
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    std::io::read_to_string(open_report(path)?).map_err(|e| e.to_string())
 }
 
 /// Read both inputs before emitting any comparison, even if only the last

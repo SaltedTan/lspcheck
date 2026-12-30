@@ -4,14 +4,14 @@
 //! The portable format has a closed vocabulary. Keep the full report reader
 //! permissive for comparisons between older releases.
 
-use super::{Host, Mutation, Object, Report, Row, inputs, read};
+use super::{Host, Mutation, Object, Report, Row, inputs, open_report};
 use crate::checks::{Area, CATALOGUE, Verdict};
 use crate::{metamodel, mutation, profile};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const SCHEMA: &str = "lspcheck-baseline-v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,24 +36,74 @@ struct Plan {
     cases: u64,
 }
 
+// A second name for the same file is an easy mistake when collecting repeats.
+// Read the identity and contents from the same open file, including through links.
+#[cfg(unix)]
+fn file_id(file: &std::fs::File) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn file_id(file: &std::fs::File) -> std::io::Result<(u64, [u8; 16])> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx};
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: the file stays open for the call and the output buffer has the
+    // type and size required by FileIdInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
+}
+
 impl Baseline {
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        Self::create(&read(path)?)
+        Self::from_files(path, &[])
     }
 
-    fn create(text: &str) -> Result<Self, String> {
-        let mut report = full_report(text)?;
-        validate_reference(&report)?;
-        report.index()?;
-        report.results.sort_by_key(catalogue_order);
-        Ok(Self {
+    /// Confirm the reviewed run against each repeat before discarding
+    /// private inputs. Keep only one repeat in memory at a time.
+    pub fn from_files(path: &Path, confirmations: &[PathBuf]) -> Result<Self, String> {
+        let mut seen = HashSet::new();
+        let mut load = |path: &Path| {
+            let file = open_report(path)?;
+            if !confirmations.is_empty() {
+                #[cfg(any(unix, windows))]
+                let id = file_id(&file);
+                #[cfg(not(any(unix, windows)))]
+                let id = path.canonicalize();
+                if !seen.insert(id.map_err(|e| e.to_string())?) {
+                    return Err("use a separate report file for each run".into());
+                }
+            }
+            reference_run(&std::io::read_to_string(file).map_err(|e| e.to_string())?)
+        };
+        let report = load(path)?;
+        for (i, path) in confirmations.iter().enumerate() {
+            load(path).and_then(|repeat| confirm(&report, &repeat)).map_err(|e| format!("--confirm {}: {e}", i + 1))?;
+        }
+        Ok(Self::project(report))
+    }
+
+    fn project(report: Report) -> Self {
+        Self {
             schema: SCHEMA.into(),
             lspcheck: VERSION.into(),
             host: report.host.expect("validated host"),
             inputs: Object(report.inputs.and_then(|Object(h)| h.known).expect("validated settings")),
             mutation: report.mutation.map(|Object(m)| Object(Plan { format: m.format, seed: m.seed, cases: m.cases })),
             results: report.results,
-        })
+        }
     }
 
     pub fn summary(&self) -> String {
@@ -94,6 +144,53 @@ impl Baseline {
         validate_reference(&report)?;
         Ok(report)
     }
+}
+
+fn reference_run(text: &str) -> Result<Report, String> {
+    let mut report = full_report(text)?;
+    validate_reference(&report)?;
+    report.index()?;
+    report.results.sort_by_key(catalogue_order);
+    Ok(report)
+}
+
+// A regression comparison intentionally accepts improvements, including
+// gained coverage and fewer causes. Repeats must agree in both directions.
+fn confirm(reference: &Report, repeat: &Report) -> Result<(), String> {
+    if reference.host != repeat.host {
+        return Err("host differs".into());
+    }
+    if reference.plan() != repeat.plan() {
+        return Err("mutation plan differs".into());
+    }
+    if reference.inputs != repeat.inputs {
+        return Err("run settings differ".into());
+    }
+    if reference.server != repeat.server {
+        return Err("server command differs".into());
+    }
+    if reference.profile != repeat.profile {
+        return Err("profile path differs".into());
+    }
+    // Both runs have been validated and sorted in catalogue order.
+    if !reference.rows().map(|r| &r.id).eq(repeat.rows().map(|r| &r.id)) {
+        return Err("check selection differs".into());
+    }
+    for (a, b) in reference.rows().zip(repeat.rows()) {
+        if a.verdict != b.verdict {
+            return Err(format!("{} differs ({} vs {})", a.id, a.verdict.label(), b.verdict.label()));
+        }
+        if a.causes != b.causes {
+            return Err(format!("{} failure causes differ", a.id));
+        }
+        if a.methods != b.methods {
+            return Err("K1 method coverage differs".into());
+        }
+        if a.mutation_failure != b.mutation_failure {
+            return Err("K1 mutation failure differs".into());
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn reference(text: &str) -> Result<Report, String> {
@@ -280,8 +377,12 @@ mod tests {
         })
     }
 
+    fn export(text: &str) -> Result<Baseline, String> {
+        reference_run(text).map(Baseline::project)
+    }
+
     fn project(doc: &Value) -> Value {
-        json!(Baseline::create(&doc.to_string()).unwrap())
+        json!(export(&doc.to_string()).unwrap())
     }
 
     fn check(baseline: &Value, current: &Value) -> Result<Value, String> {
@@ -291,18 +392,73 @@ mod tests {
     }
 
     #[test]
+    fn confirmation_is_symmetric_and_ignores_order_and_prose() {
+        let mut original = report();
+        original["results"].as_array_mut().unwrap().push(json!({
+            "id":"K1", "basis":"MUST", "verdict":"fail",
+            "causes":["textDocument/hover"], "methods":["textDocument/hover","workspace/symbol"], "mutation_failure":false
+        }));
+        let read = |doc: &Value| reference_run(&doc.to_string()).unwrap();
+        let a = read(&original);
+        let mut reordered = original.clone();
+        reordered["results"][0]["detail"] = json!("different times and examples");
+        reordered["results"][0]["causes"].as_array_mut().unwrap().reverse();
+        reordered["results"][3]["methods"].as_array_mut().unwrap().reverse();
+        reordered["results"].as_array_mut().unwrap().reverse();
+        confirm(&a, &read(&reordered)).unwrap();
+
+        for (path, value, field) in [
+            ("/server", json!(["PRIVATE2"]), "command"),
+            ("/profile", json!("PRIVATE2"), "profile"),
+            ("/host/arch", json!("aarch64"), "host"),
+            ("/inputs/request_timeout_ms", json!(5000), "settings"),
+            ("/inputs/mutation/steps", json!(1), "settings"),
+            ("/mutation/seed", json!(1), "plan"),
+            ("/results/0/causes", json!(["unsent-id"]), "J2 failure causes"),
+            ("/results/1/verdict", json!("not-exercised"), "L3"),
+            ("/results/2/verdict", json!("pass"), "L4"),
+            ("/results/3/methods", json!(["textDocument/hover"]), "K1 method coverage"),
+            ("/results/3/mutation_failure", json!(true), "K1 mutation"),
+            ("/results", json!([original["results"][0]]), "selection"),
+        ] {
+            let mut changed = original.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            let b = read(&changed);
+            for err in [confirm(&a, &b).unwrap_err(), confirm(&b, &a).unwrap_err()] {
+                assert!(err.contains(field) && !err.contains("PRIVATE"), "{path}: {err}");
+            }
+        }
+    }
+
+    #[test]
     fn a_mutation_only_d1_cause_requires_a_matching_request_filter() {
         let mut doc = report();
         doc["results"][0] = json!({
             "id": "D1", "basis": "MUST", "verdict": "fail", "causes": ["textDocument/definition"]
         });
-        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert!(export(&doc.to_string()).is_err());
         let mut compact = project(&report());
         compact["results"][0] = doc["results"][0].clone();
         assert!(check(&compact, &report()).is_err());
         // The documents scenario can still ask for symbols without a mutation request.
         doc["results"][0]["causes"] = json!(["textDocument/documentSymbol"]);
-        assert!(Baseline::create(&doc.to_string()).is_ok());
+        assert!(export(&doc.to_string()).is_ok());
+    }
+
+    #[test]
+    fn confirmation_rejects_both_gains_and_losses_of_failing_methods() {
+        let mut doc = report();
+        doc["inputs"]["mutation"]["requests"] = json!(["textDocument/definition"]);
+        doc["results"][0] = json!({
+            "id": "D1", "basis": "MUST", "verdict": "fail", "causes": ["textDocument/definition"]
+        });
+        let a = reference_run(&doc.to_string()).unwrap();
+        doc["results"][0]["causes"] = json!(["textDocument/definition", "textDocument/publishDiagnostics"]);
+        let b = reference_run(&doc.to_string()).unwrap();
+        assert_eq!(compare(&a, &b, false).unwrap().status, 1);
+        assert_eq!(compare(&b, &a, false).unwrap().status, 0);
+        assert_eq!(confirm(&a, &b).unwrap_err(), "D1 failure causes differ");
+        assert_eq!(confirm(&b, &a).unwrap_err(), "D1 failure causes differ");
     }
 
     #[test]
@@ -356,7 +512,7 @@ mod tests {
             *doc.pointer_mut(path).unwrap() = invalid.clone();
             *compact.pointer_mut(path).unwrap() = invalid;
             for error in [
-                Baseline::create(&doc.to_string()).err().expect(path),
+                export(&doc.to_string()).err().expect(path),
                 check(&compact, &report()).expect_err(path),
                 check(&baseline, &doc).expect_err(path),
             ] {
@@ -404,7 +560,7 @@ mod tests {
             bad["results"][0][field] = value.clone();
             compact["results"][0][field] = value;
             for err in [
-                Baseline::create(&bad.to_string()).err().expect(field),
+                export(&bad.to_string()).err().expect(field),
                 check(&compact, &doc).expect_err(field),
                 check(&baseline, &bad).expect_err(field),
             ] {
@@ -412,7 +568,7 @@ mod tests {
             }
         }
         doc["results"][0].as_object_mut().unwrap().remove("causes");
-        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert!(export(&doc.to_string()).is_err());
         assert_eq!(check(&baseline, &doc).unwrap()["status"], 2);
     }
 
@@ -442,12 +598,12 @@ mod tests {
                 doc["results"][1]["verdict"] = json!(verdict);
                 let mut invalid = baseline.clone();
                 invalid["results"][1]["verdict"] = json!(verdict);
-                assert!(Baseline::create(&doc.to_string()).is_err(), "{id} {verdict}");
+                assert!(export(&doc.to_string()).is_err(), "{id} {verdict}");
                 assert!(check(&invalid, &plain_report()).is_err(), "{id} {verdict}");
                 assert!(check(&baseline, &doc).is_err(), "{id} {verdict}");
             }
             doc["results"][1]["verdict"] = json!("error");
-            assert!(Baseline::create(&doc.to_string()).is_err());
+            assert!(export(&doc.to_string()).is_err());
             assert_eq!(check(&baseline, &doc).unwrap()["counts"]["error"], 1);
         }
     }
@@ -462,7 +618,7 @@ mod tests {
         doc["results"][0]["causes"] = json!(["result:workspace/configuration"]);
         let mut invalid = baseline.clone();
         invalid["results"] = doc["results"].clone();
-        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert!(export(&doc.to_string()).is_err());
         assert!(check(&invalid, &doc).is_err());
         assert!(check(&baseline, &doc).is_err());
         // The full-report reader still accepts the older vocabulary.
@@ -501,7 +657,7 @@ mod tests {
             let mut compact = project(&doc);
             doc["results"][0] = row.clone();
             compact["results"][0] = row;
-            let export_error = Baseline::create(&doc.to_string()).err().expect("invalid reference");
+            let export_error = export(&doc.to_string()).err().expect("invalid reference");
             let read_error = check(&compact, &doc).expect_err("invalid portable baseline");
             assert_eq!(read_error, export_error, "{id} {verdict}");
             if verdict == "fail" {
@@ -511,12 +667,12 @@ mod tests {
         let mut doc = report();
         let baseline = project(&doc);
         doc["mutation"]["cases_run"] = json!(0);
-        assert!(Baseline::create(&doc.to_string()).is_err());
+        assert!(export(&doc.to_string()).is_err());
         assert_eq!(check(&baseline, &doc).unwrap()["status"], 2);
         let mut missing = baseline.clone();
         missing.as_object_mut().unwrap().remove("mutation");
         assert!(check(&missing, &report()).is_err());
-        assert!(Baseline::create(&baseline.to_string()).is_err());
+        assert!(export(&baseline.to_string()).is_err());
     }
 
     #[test]
@@ -524,7 +680,7 @@ mod tests {
         let text = report().to_string();
         for duplicate in [r#""id":"J2","\u0069d":"J2""#, r#""id":"J2","extra":[{"x":1,"x":2}]"#] {
             let invalid = text.replace(r#""id":"J2""#, duplicate);
-            assert!(Baseline::create(&invalid).is_err());
+            assert!(export(&invalid).is_err());
         }
         let baseline = project(&report()).to_string();
         let duplicate = baseline.replace(r#""steps":2"#, r#""steps":2,"steps":2"#);

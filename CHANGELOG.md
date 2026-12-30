@@ -7,6 +7,9 @@ are ready to rerun the reference server and export a new baseline with the next 
 
 ### Added
 
+- [`lspcheck baseline --confirm`](docs/portable-baselines.md#confirm-repeat-runs) checks another
+  run of the reference server before writing a baseline. Repeat the flag for more runs.
+  A change in setup, verdicts, failure causes or K1 coverage exits 2 and leaves the output untouched.
 - `lspcheck compare --require-k1-coverage` lets CI require K1 to recheck every method in the
   baseline. Missing methods make the comparison incomplete even if K1 passes on the rest.
   Both runs must record at least one method. The default and `--strict` behaviour are unchanged.
