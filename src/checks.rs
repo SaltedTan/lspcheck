@@ -10,6 +10,8 @@
 //! missing reply inconclusive when it could have held that reply; a rule
 //! lspcheck directly saw broken remains a failure.
 
+mod minimize;
+
 use crate::capabilities::{self, Evidence, Judgement, Spot};
 use crate::documents::{self, Change, OpenDoc, Published, Source, SyncKind, Version};
 use crate::message::{self, Id, Kind, Message, Outcome, codes};
@@ -596,6 +598,8 @@ pub struct Config {
     pub document: Option<profile::Document>,
     /// With `--mutate`, the mutation scenario's settings, its seed chosen.
     pub mutation: Option<profile::Mutation>,
+    /// Try to shorten one reproduced failure after ordinary isolation.
+    pub minimize: bool,
 }
 
 /// The files lspcheck writes into a scenario's workspace, and the one it
@@ -692,6 +696,11 @@ pub struct MutationSummary {
     /// The first failing or erroring cases, each run again alone
     /// ([step 6](../docs/source-mutations.md#step-6)). Never a verdict.
     pub isolated: Vec<Isolated>,
+    /// Only when requested. Never contributes a verdict or a comparison input.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minimization: Option<minimize::Summary>,
+    #[serde(skip)]
+    pub(crate) trace: minimize::Trace,
     /// Informational server message counts and samples from the main run.
     pub messages: ServerMessages,
     /// The checks each case's own evidence failed or made an error.
@@ -898,6 +907,7 @@ fn server_messages(
 struct Isolate {
     start: CaseStart,
     run_deadline: Instant,
+    trial: Option<std::sync::Arc<minimize::Plan>>,
 }
 
 /// A scenario's name and the checks it alone reports.
@@ -1045,6 +1055,8 @@ async fn isolate_cases(cfg: &Config, run: &mut ScenarioRun, judges: &impl Fn(&st
     let needed = cfg.startup_timeout
         + 2 * settings.settle_timeout(cfg.startup_timeout)
         + settings.case_budget(cfg.request_timeout);
+    let mut search = None;
+    let mut sessions = 0;
     for case in cases {
         let Some(start) = summary.starts.iter().find(|s| s.case == case).cloned() else { continue };
         let left = run_deadline.saturating_duration_since(Instant::now());
@@ -1062,7 +1074,9 @@ async fn isolate_cases(cfg: &Config, run: &mut ScenarioRun, judges: &impl Fn(&st
             continue;
         }
         let file = format!("mutation-case-{case}.jsonl");
-        let (alone, unwritten) = run_session(scenario, cfg, Some(Isolate { start, run_deadline }), &file).await;
+        let isolate = Isolate { start, run_deadline, trial: None };
+        sessions += 1;
+        let (mut alone, unwritten, _) = run_session(scenario, cfg, Some(isolate.clone()), Some(&file)).await;
         let (reproduced, mut detail) = match &alone.mutation {
             Some(m) if m.cases_run > 0 => compare_troubles(case, &summary.troubles, m, judges),
             Some(m) => {
@@ -1074,8 +1088,23 @@ async fn isolate_cases(cfg: &Config, run: &mut ScenarioRun, judges: &impl Fn(&st
         if let Some(why) = unwritten {
             detail.push_str(&format!("; its transcript couldn't be written: {why}"));
         }
+        if cfg.minimize
+            && search.is_none()
+            && reproduced == Some(true)
+            && let Some(m) = &mut alone.mutation
+        {
+            search = minimize::Search::select(summary, m, isolate, judges);
+        }
         let transcript = alone.transcript.is_some().then_some(file);
         summary.isolated.push(Isolated { case, transcript, reproduced, detail });
+    }
+    // Finish ordinary isolation first so extra attempts never displace it.
+    if cfg.minimize {
+        summary.minimization = Some(match search {
+            Some(search) => search.run(scenario, cfg, settings, needed, sessions).await,
+            None => minimize::Summary::skipped(sessions),
+        });
+        summary.trace = minimize::Trace::default();
     }
 }
 
@@ -1299,21 +1328,22 @@ fn combine_extended(runs: &mut [ScenarioRun]) {
 
 /// Runs one scenario. Errors only when its transcript can't be written.
 async fn run_scenario(scenario: &'static Scenario, cfg: &Config) -> Result<ScenarioRun, String> {
-    match run_session(scenario, cfg, None, &format!("{}.jsonl", scenario.name)).await {
-        (run, None) => Ok(run),
-        (_, Some(why)) => Err(why),
+    match run_session(scenario, cfg, None, Some(&format!("{}.jsonl", scenario.name))).await {
+        (run, None, _) => Ok(run),
+        (_, Some(why), _) => Err(why),
     }
 }
 
 /// Runs one scenario, or with `isolate` one case of the mutation scenario
 /// alone, writing its transcript as `file` in `--transcripts`; with the run,
-/// why its transcript couldn't be written, if it couldn't.
+/// why its transcript couldn't be written, if it couldn't. A minimisation
+/// trial passes no file and gets the events back for deferred publication.
 async fn run_session(
     scenario: &'static Scenario,
     cfg: &Config,
     isolate: Option<Isolate>,
-    file: &str,
-) -> (ScenarioRun, Option<String>) {
+    file: Option<&str>,
+) -> (ScenarioRun, Option<String>, Vec<session::Event>) {
     let name = scenario.name;
     let unstarted = |detail: String| ScenarioRun {
         name,
@@ -1324,7 +1354,7 @@ async fn run_session(
     };
     let workspace = match tempfile::Builder::new().prefix("lspcheck-").tempdir() {
         Ok(dir) => dir,
-        Err(e) => return (unstarted(format!("could not create a workspace: {e}")), None),
+        Err(e) => return (unstarted(format!("could not create a workspace: {e}")), None, Vec::new()),
     };
     let root = workspace.path().to_path_buf();
     // The URIs lspcheck builds should match the ones a server derives from
@@ -1332,7 +1362,7 @@ async fn run_session(
     // hold a short name such as RUNNER~1).
     let root = real_path(&root).unwrap_or(root);
     if let Err(e) = profile::populate(&root, &cfg.workspace) {
-        return (unstarted(format!("could not copy the profile's files into the workspace: {e}")), None);
+        return (unstarted(format!("could not copy the profile's files into the workspace: {e}")), None, Vec::new());
     }
     let opts = Options {
         sentinel: cfg.sentinel.clone(),
@@ -1350,7 +1380,7 @@ async fn run_session(
     let session = match Session::start(&cmd, opts).await {
         Ok(s) => s,
         Err(e) => {
-            return (unstarted(format!("could not start {}: {e}", cfg.server.display())), None);
+            return (unstarted(format!("could not start {}: {e}", cfg.server.display())), None, Vec::new());
         }
     };
     let mut ctx = Ctx {
@@ -1418,7 +1448,7 @@ async fn run_session(
     // A scenario that stopped without beginning a shutdown counts the
     // server's messages up to its cleanup, not during it.
     let stopping = s.elapsed();
-    let finish = s.finish(cfg.leftover_grace).await;
+    let mut finish = s.finish(cfg.leftover_grace).await;
     // The sentinel no longer minds it, so it goes before the judging.
     drop(workspace);
     if isolate.is_none()
@@ -1428,11 +1458,14 @@ async fn run_session(
         m.messages = server_messages(&finish.messages, from..m.shutdown_at.unwrap_or(stopping), &m.case_times);
     }
     if let (Some(K1Pending::Mutation { asked, withdrawable }), Some(m)) = (&k1_pending, &mut mutation) {
-        let troubles = k1_not_found(asked, withdrawable, &finish)
-            .0
-            .into_iter()
-            .filter_map(|a| a.case.map(|case| Trouble::new(case, "K1", Verdict::Fail, a.method)));
-        m.troubles.extend(troubles);
+        for a in k1_not_found(asked, withdrawable, &finish).0 {
+            if let Some(case) = a.case {
+                m.troubles.push(Trouble::new(case, "K1", Verdict::Fail, a.method));
+                if cfg.minimize {
+                    m.trace.not_found(case, a);
+                }
+            }
+        }
     }
     if let Some(pending) = k1_pending
         && let Some((judgement, evidence)) = judge_k1(pending, &finish)
@@ -1462,15 +1495,26 @@ async fn run_session(
     for t in mutation.iter_mut().flat_map(|m| m.troubles.iter_mut().chain(&mut m.recovered)) {
         t.settle(&finish);
     }
-    let (transcript, unwritten) = match &cfg.transcripts {
-        Some(dir) => {
+    if cfg.minimize
+        && let Some(m) = &mut mutation
+    {
+        m.trace.finish(&finish);
+    }
+    let mut events = Vec::new();
+    let (transcript, unwritten) = match cfg.transcripts.as_ref().zip(file) {
+        Some((dir, file)) => {
             let path = dir.join(file);
             match transcript::write(&path, &finish.transcript) {
                 Ok(()) => (Some(path), None),
                 Err(e) => (None, Some(format!("can't write {}: {e}", path.display()))),
             }
         }
-        None => (None, None),
+        None => {
+            if file.is_none() && cfg.transcripts.is_some() {
+                events = std::mem::take(&mut finish.transcript);
+            }
+            (None, None)
+        }
     };
     (
         ScenarioRun {
@@ -1481,6 +1525,7 @@ async fn run_session(
             mutation,
         },
         unwritten,
+        events,
     )
 }
 
@@ -5631,6 +5676,10 @@ struct Ask {
 /// How a batch of requests ended, beyond each request's own outcome.
 #[derive(Default)]
 struct BatchEnd {
+    /// A server exit first observed during this batch.
+    exit: Option<std::process::ExitStatus>,
+    /// Requests written whole, excluding a final aborted write.
+    written: usize,
     /// Why the written-bytes cap stopped it before every request was written.
     capped: Option<String>,
     /// How lspcheck lost the server, if it did.
@@ -5651,6 +5700,7 @@ async fn send_batch(
 ) -> BatchEnd {
     let timeout = ctx.cfg.request_timeout;
     let start = asked.len();
+    let exited = ctx.s.observed_exit().is_some();
     let mut deadlines = Vec::new();
     let mut failed = None;
     let mut alive_at = None;
@@ -5712,6 +5762,7 @@ async fn send_batch(
         asked.push(StepRequest { id, method, params, case, at, deadline_at, outcome: StepOutcome::Unanswered });
         deadlines.push(deadline);
     }
+    end.written = deadlines.len();
     for (request, deadline) in asked[start..].iter().zip(deadlines) {
         let _ = ctx.s.wait_response(&request.id, deadline).await;
         observe_mutation_batch(&mut ctx.s, &mut alive_at, until).await;
@@ -5725,6 +5776,11 @@ async fn send_batch(
         end.lost = Some(how);
     } else if ctx.s.stdout_closed() || server_gone {
         end.lost = Some(lost_output(ctx).await);
+    }
+    // A descendant may still have read the didChange after the server
+    // exited. An exit already observed then doesn't belong to this batch.
+    if !exited && matches!(end.lost, Some(Lost::Gone(_))) {
+        end.exit = ctx.s.observed_exit();
     }
     end
 }
@@ -6732,6 +6788,7 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
         ..MutationSummary::default()
     };
     let isolate = ctx.isolate.clone();
+    let trial = isolate.as_ref().and_then(|i| i.trial.as_deref());
     if let Some(i) = &isolate {
         ctx.s.note(format!("this session runs case {} of the mutation run alone, from seed {seed}", i.start.case));
     }
@@ -6902,6 +6959,9 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
         }
         methods
     };
+    if ctx.cfg.minimize {
+        summary.trace.setup(&docs, &settings, encoding, sync, &methods);
+    }
     let timeout = ctx.cfg.request_timeout;
     let case_budget = settings.case_budget(timeout);
     // The request round robin runs across cases; an isolated case starts
@@ -6970,7 +7030,16 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
             break;
         };
         let clean: Vec<String> = docs.iter().map(|d| d.clean.clone()).collect();
-        let plan = mutation::plan_case(seed, k, &clean, &settings.planner);
+        let plan = if let Some(trial) = trial {
+            // Never apply rebased byte offsets to a different workspace.
+            if !summary.trace.compatible(&trial.setup) {
+                summary.stopped = Some("the seed files or server capabilities changed".into());
+                break;
+            }
+            trial.case.clone()
+        } else {
+            mutation::plan_case(seed, k, &clean, &settings.planner)
+        };
         let start = CaseStart { case: k, cursor, versions: docs.iter().map(|d| d.version).collect() };
         // Alone, the case sends the versions it sent in the main run: LSP
         // versions need only increase, and its didChange notifications are
@@ -7046,7 +7115,14 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
                 })
             })
             .collect();
-        ctx.s.record_mutation(json!({"format": mutation::FORMAT, "seed": seed, "case": k, "steps": record}));
+        let mut metadata = json!({"format": mutation::FORMAT, "seed": seed, "case": k, "steps": record});
+        if let Some(trial) = trial {
+            metadata["original_steps"] = json!(trial.batches.iter().map(|b| b.step + 1).collect::<Vec<_>>());
+        }
+        ctx.s.record_mutation(metadata);
+        if ctx.cfg.minimize && isolate.is_some() && trial.is_none() {
+            summary.trace.begin(&plan);
+        }
         summary.cases_run += 1;
         summary.starts.push(start);
         ext.cases.push((ctx.s.elapsed(), k));
@@ -7059,7 +7135,8 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
                 break;
             }
             let d = step.document;
-            let place = format!("case {k}, step {} ({})", j + 1, describe_edits(step));
+            let original = trial.map_or(j, |p| p.batches[j].step);
+            let place = format!("case {k}, step {} ({})", original + 1, describe_edits(step));
             if let Some(why) = answers_capped(&ctx.s, 0, &place) {
                 capped = Some(why);
                 break;
@@ -7094,21 +7171,52 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
             restoring = docs.iter().all(|doc| doc.current == doc.clean).then(|| (change_at, ctx.s.elapsed()));
             // The step's requests, written back to back, then each waited
             // for until its own deadline.
-            let identifiers = mutation::identifiers(&docs[d].current, &settings.planner.lexicon);
             let mut batch = Vec::new();
-            for _ in 0..settings.requests_per_step {
-                if methods.is_empty() {
-                    break;
+            let mut requests = Vec::new();
+            if let Some(trial) = trial {
+                for r in &trial.batches[j].requests {
+                    let Some(params) = step_request(
+                        &caps,
+                        &docs[d],
+                        r.method,
+                        r.spot.unwrap_or(Spot { line: 0, column: 0 }),
+                        encoding,
+                        &r.query,
+                    ) else {
+                        summary.trace.incomplete = true;
+                        break;
+                    };
+                    batch.push(Ask { method: r.method, params });
+                    requests.push(r.clone());
                 }
-                let method = methods[cursor % methods.len()];
-                cursor += 1;
-                let (line, column) = mutation::request_spot(&mut rng, &docs[d].current, &identifiers);
-                let query = mutation::request_query(&mut rng, &docs[d].current, &identifiers);
-                if let Some(params) = step_request(&caps, &docs[d], method, Spot { line, column }, encoding, &query) {
-                    batch.push(Ask { method, params });
+            } else {
+                let identifiers = mutation::identifiers(&docs[d].current, &settings.planner.lexicon);
+                for slot in 0..settings.requests_per_step {
+                    if methods.is_empty() {
+                        break;
+                    }
+                    let method = methods[cursor % methods.len()];
+                    cursor += 1;
+                    let (line, column) = mutation::request_spot(&mut rng, &docs[d].current, &identifiers);
+                    let query = mutation::request_query(&mut rng, &docs[d].current, &identifiers);
+                    let spot = Spot { line, column };
+                    if let Some(params) = step_request(&caps, &docs[d], method, spot, encoding, &query) {
+                        if ctx.cfg.minimize {
+                            // The planner draws a spot even for whole-document
+                            // and workspace requests. Only move positions we sent.
+                            let spot =
+                                (params.get("position").is_some() || params.get("positions").is_some()).then_some(spot);
+                            requests.push(minimize::Request { slot, method, spot, query });
+                        }
+                        batch.push(Ask { method, params });
+                    }
                 }
             }
+            let before = asked.len();
             let end = send_batch(ctx, &mut asked, batch, Some(k), &place, None).await;
+            if ctx.cfg.minimize {
+                summary.trace.batch(k, original, requests, &asked[before..before + end.written], end.exit);
+            }
             capped = capped.or(end.capped);
             if let Some(how) = end.lost {
                 lost = Some((how, place));
@@ -7175,6 +7283,7 @@ async fn mutation_scenario(ctx: &mut Ctx<'_>) {
         }
     }
     if cut_short > 0 {
+        summary.trace.incomplete = true;
         ctx.s.note(format!("{cut_short} case(s) ran out of their budget before their last step"));
     }
     let lost_in = last_case.zip(lost.as_ref()).filter(|_| !lost_before).map(|(case, (_, place))| (case, place.clone()));
@@ -9046,6 +9155,7 @@ mod tests {
             skip: Vec::new(),
             document: None,
             mutation: None,
+            minimize: false,
         }
     }
 
@@ -9072,6 +9182,23 @@ mod tests {
             isolate: None,
             offered: Vec::new(),
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cached_exit_and_an_aborted_write_do_not_count_towards_a_smaller_batch() {
+        let cfg = mutation_test_config("exit 5");
+        let mut ctx = mutation_test_ctx(&cfg, 1024).await;
+        let status = ctx.s.wait_exit(Instant::now() + cfg.exit_timeout).await.unwrap();
+        assert_eq!(status.code(), Some(5));
+        let mut asked = Vec::new();
+        let batch = vec![Ask { method: "textDocument/hover", params: json!({}) }];
+        let end = send_batch(&mut ctx, &mut asked, batch, Some(0), "case 0", None).await;
+        ctx.s.finish(cfg.leftover_grace).await;
+        assert_eq!(asked.len(), 1);
+        assert!(matches!(end.lost, Some(Lost::Gone(_))));
+        assert_eq!(end.written, 0);
+        assert_eq!(end.exit, None);
     }
 
     #[cfg(unix)]

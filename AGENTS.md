@@ -8,6 +8,8 @@ lifecycle, and whether it leaves processes behind. Read the [README](README.md) 
 | --- | --- |
 | `src/main.rs` | The command line (clap) and the hidden process-group sentinel mode. |
 | `src/checks.rs` | The check catalogue, the scenarios that exercise it, and the verdict rules. |
+| `src/checks/minimize.rs` | Match an isolated M1 or K1 failure and confirm shorter reproductions within the mutation budget. |
+| `src/mutation/reduce.rs` | Move retained edits and request positions when a trial omits part of a case. |
 | `src/session.rs` | One run of a server: pipes, deadlines, request matching, transcripts, cleanup. |
 | `src/transport.rs` | The incremental frame reader and the header and media-type grammar. |
 | `src/message.rs` | JSON-RPC classification, ids compared by exact value, message builders. |

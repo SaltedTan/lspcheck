@@ -3896,7 +3896,7 @@ fn help_lists_the_mutation_flags() {
     let out = Command::new(LSPCHECK).arg("--help").output().unwrap();
     assert_eq!(out.status.code(), Some(0));
     let help = String::from_utf8_lossy(&out.stdout);
-    for flag in ["--mutate", "--mutation-seed <N>", "--mutation-cases <N>"] {
+    for flag in ["--mutate", "--minimize", "--mutation-seed <N>", "--mutation-cases <N>"] {
         assert!(help.contains(flag), "{flag}: {help}");
     }
 }
@@ -3908,6 +3908,7 @@ fn a_bad_mutation_setting_is_a_usage_error_before_any_server_starts() {
     let stderr = usage_error(&["--profile", path, "--mutate", "--mutation-cases", "1001"]);
     assert!(stderr.contains("--mutation-cases must be from 1 to 1000, not 1001"), "{stderr}");
     // The flags need --mutate.
+    assert!(usage_error(&["--minimize"]).contains("--mutate"));
     for flag in ["--mutation-seed", "--mutation-cases"] {
         let stderr = usage_error(&["--profile", path, flag, "1"]);
         assert!(stderr.contains("--mutate"), "{flag}: {stderr}");
@@ -4048,6 +4049,144 @@ fn the_seed_and_case_flags_override_the_profile() {
     expect(&r, "M1", "pass");
     let plans = recorded_plans(&t);
     assert_eq!((plans.len(), &plans[0]["seed"]), (1, &7.into()));
+}
+
+#[test]
+fn minimize_confirms_a_smaller_k1_case_and_keeps_the_original_recordings() {
+    let (path, profile_dir) = mutation_variant(&[("requests_per_step = 2", "requests_per_step = 4")]);
+    let faults = ["method-not-found-while-unbalanced"];
+    let args = ["--only", "K1", "--mutation-cases", "1"];
+    let (plain, _, _plain) = mutated_with(&path, &faults, &args);
+    let md = profile_dir.path().join("summary.md");
+    let (r, dir, _keep) = mutated_with(
+        &path,
+        &faults,
+        &["--only", "K1", "--mutation-cases", "1", "--minimize", "--markdown", md.to_str().unwrap()],
+    );
+    assert_eq!(r.status, 1, "{}", r.stdout);
+    assert_eq!(r.report["results"], plain.report["results"]);
+    assert_eq!(r.report["inputs"], plain.report["inputs"]);
+    let m = &r.report["mutation"];
+    assert_eq!(m["isolated"], plain.report["mutation"]["isolated"]);
+    assert!(plain.report["mutation"].get("minimization").is_none());
+    let reduction = &m["minimization"];
+    assert_eq!(reduction["check"], "K1", "{reduction}");
+    assert_eq!(reduction["case"], 0);
+    assert_eq!(reduction["reduced"]["requests"], 1);
+    assert_eq!(reduction["reduced"]["steps"], 1);
+    assert!((5..=16).contains(&reduction["sessions"].as_u64().unwrap()));
+    assert_eq!(reduction["transcript"], "mutation-case-0-minimized.jsonl");
+    assert!(r.stdout.contains("textDocument/hover") && r.stdout.contains("minimized"), "{}", r.stdout);
+    assert!(std::fs::read_to_string(md).unwrap().contains("mutation-case-0-minimized.jsonl"));
+    let reduced = dir.join("mutation-case-0-minimized.jsonl");
+    let original = dir.join("mutation-case-0.jsonl");
+    assert!(recorded_request_count(&reduced) < recorded_request_count(&original));
+    let sent = sent_messages(&reduced);
+    let mut after = sent.iter().skip_while(|m| m.value["method"] != "textDocument/didChange").skip(1);
+    assert_eq!(after.next().unwrap().value["method"], "textDocument/hover");
+    assert_eq!(after.next().unwrap().value["method"], "textDocument/didChange");
+    assert!(dir.join("mutation.jsonl").is_file());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+    assert!(replays_alike(&reduced, faults[0]).contains("error -32601 -> error -32601"));
+}
+
+#[test]
+fn minimize_matches_the_m1_exit_on_the_same_step() {
+    // Case 0 exits on the first of two planned steps. Only that step's
+    // three edits and the requests actually sent count towards its size.
+    let (path, _profile) = mutation_variant(&[
+        ("seed = 20261111", "seed = 1"),
+        ("steps = 2", "steps = 3"),
+        ("requests_per_step = 2", "requests_per_step = 4"),
+        (r#"["unbalance-bracket"]"#, r#"["unbalance-bracket", "unicode", "rename", "line-ends"]"#),
+    ]);
+    let (r, dir, _keep) = mutated_with(&path, &["exit-on-unbalanced"], &["--only", "M1", "--minimize"]);
+    expect(&r, "M1", "fail");
+    assert_eq!(r.status, 0, "{}", r.stdout);
+    let reduction = &r.report["mutation"]["minimization"];
+    assert_eq!(reduction["check"], "M1", "{reduction}");
+    assert_eq!(reduction["original"]["steps"], 1);
+    assert_eq!(reduction["original"]["edits"], 3);
+    assert_eq!(reduction["reduced"]["steps"], 1);
+    assert_eq!(reduction["reduced"]["edits"], 1);
+    assert!(reduction["detail"].as_str().unwrap().contains("status 5"));
+    let events = std::fs::read_to_string(dir.join(reduction["transcript"].as_str().unwrap())).unwrap();
+    assert!(events.lines().any(|line| {
+        let e: Value = serde_json::from_str(line).unwrap();
+        e["event"] == "exited" && e["how"] == "status 5"
+    }));
+}
+
+#[test]
+fn minimize_needs_an_eligible_failure_and_time_for_isolation() {
+    let (path, _profile) = mutation_variant(&[
+        ("[mutation]\n", "[mutation]\nrun_timeout = \"353s\"\n"),
+        ("[mutation.lexicon]", "[mutation.recovery]\nsettle_timeout = \"5m\"\n\n[mutation.lexicon]"),
+    ]);
+    for (faults, verdict) in [(&[][..], "pass"), (&["exit-on-unbalanced"][..], "fail")] {
+        let (r, dir, _keep) = mutated_with(&path, faults, &["--only", "M1", "--mutation-cases", "1", "--minimize"]);
+        expect(&r, "M1", verdict);
+        let m = &r.report["mutation"];
+        if verdict == "fail" {
+            assert!(m["isolated"][0]["reproduced"].is_null());
+            assert!(m["isolated"][0]["detail"].as_str().unwrap().contains("run_timeout"));
+        }
+        assert_eq!(m["minimization"]["sessions"], 0);
+        assert!(m["minimization"]["reduced"].is_null());
+        assert!(dir.join("mutation.jsonl").is_file());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn minimize_preserves_an_existing_recording_and_the_exit_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("t");
+    std::fs::create_dir(&dir).unwrap();
+    let old = dir.join("mutation-case-0-minimized.jsonl");
+    std::fs::write(&old, "{}\n").unwrap();
+    let r = run_command_in(
+        &["--profile", &mutation_profile(), "--mutate", "--minimize", "--only", "K1", "--mutation-cases", "1"],
+        &[STANDIN, "--fault", "method-not-found-while-unbalanced"],
+        None,
+        dir,
+    );
+    assert_eq!(r.status, 1, "{}", r.stdout);
+    let reduction = &r.report["mutation"]["minimization"];
+    assert_eq!(reduction["reduced"]["requests"], 1);
+    assert!(reduction["transcript"].is_null());
+    assert!(r.stdout.contains("Could not save mutation-case-0-minimized.jsonl"));
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "{}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn minimize_discards_a_trial_that_does_not_repeat() {
+    // Capabilities, mutation, isolation and the first smaller trial see
+    // the fault. Every subsequent session gets a healthy server.
+    let temp = tempfile::tempdir().unwrap();
+    let counter = temp.path().join("runs");
+    let dir = temp.path().join("t");
+    let script = r#"
+        printf x >> "$1"
+        if [ "$(wc -c < "$1")" -le 4 ]; then
+            exec "$2" --fault method-not-found-while-unbalanced
+        fi
+        exec "$2"
+    "#;
+    let r = run_command_in(
+        &["--profile", &mutation_profile(), "--mutate", "--minimize", "--only", "K1", "--mutation-cases", "1"],
+        &["sh", "-c", script, "server", counter.to_str().unwrap(), STANDIN],
+        None,
+        dir.clone(),
+    );
+    assert_eq!(r.status, 1, "{}", r.stdout);
+    let reduction = &r.report["mutation"]["minimization"];
+    assert!(r.stdout.contains("could not confirm"), "{}", r.stdout);
+    assert!(reduction["reduced"].is_null() && reduction["transcript"].is_null());
+    assert_eq!(reduction["sessions"].as_u64().unwrap() + 2, std::fs::metadata(counter).unwrap().len());
+    assert!(dir.join("mutation-case-0.jsonl").exists());
+    assert!(!dir.join("mutation-case-0-minimized.jsonl").exists());
 }
 
 #[test]

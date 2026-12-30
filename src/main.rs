@@ -85,6 +85,12 @@ struct Cli {
     #[arg(long)]
     mutate: bool,
 
+    /// Try to shorten one reproduced M1 or K1 mutation failure (experimental).
+    /// Use --transcripts to save the confirmed case for replay. Extra sessions
+    /// share the mutation deadline and never change verdicts.
+    #[arg(long, requires = "mutate")]
+    minimize: bool,
+
     /// The mutation seed, instead of the profile's or a random one.
     #[arg(long, value_name = "N", requires = "mutate")]
     mutation_seed: Option<u64>,
@@ -366,6 +372,7 @@ fn main() {
         skip: p.skip,
         document: p.document,
         mutation,
+        minimize: cli.minimize,
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let runs = match rt.block_on(checks::run(&cfg, &cli.only)) {

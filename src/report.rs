@@ -28,13 +28,13 @@ pub fn mutation(runs: &[ScenarioRun]) -> Option<&MutationSummary> {
 fn isolated_lines(runs: &[ScenarioRun]) -> Vec<(String, Option<std::path::PathBuf>)> {
     let Some(m) = mutation(runs) else { return Vec::new() };
     let dir = runs.iter().find(|r| r.mutation.is_some()).and_then(|r| r.transcript.as_deref()?.parent());
-    m.isolated
-        .iter()
-        .map(|i| {
-            let path = i.transcript.as_ref().zip(dir).map(|(file, dir)| dir.join(file));
-            (format!("case {} alone: {}", i.case, i.detail), path)
-        })
-        .collect()
+    let path = |file: &Option<String>| file.as_ref().zip(dir).map(|(file, dir)| dir.join(file));
+    let mut lines: Vec<_> =
+        m.isolated.iter().map(|i| (format!("case {} alone: {}", i.case, i.detail), path(&i.transcript))).collect();
+    if let Some(s) = &m.minimization {
+        lines.push((s.detail.clone(), path(&s.transcript)));
+    }
+    lines
 }
 
 /// What the mutation run's server messages line says after "server

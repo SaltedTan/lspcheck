@@ -1324,6 +1324,11 @@ impl Session {
         }
     }
 
+    /// A status already observed, without waiting or polling the process.
+    pub(crate) fn observed_exit(&self) -> Option<ExitStatus> {
+        self.exit
+    }
+
     fn exited(&mut self, status: ExitStatus) {
         self.exit = Some(status);
         self.exit_seen = Some(Instant::now());
