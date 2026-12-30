@@ -41,6 +41,8 @@ Comparisons show the recorded causes when a check first fails and additional cau
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 The development build also adds experimental [mutation minimisation](source-mutations.md#step-8)
 for a reproduced M1 exit or K1 `MethodNotFound` reply.
+The CLI shows first-run examples, groups options by task and offers a [brief terminal report](#report)
+with startup diagnostics.
 For usage, see [running checks](running-checks.md) and [server profiles](profiles.md).
 The [changelog](../CHANGELOG.md) lists changes by release.
 
@@ -872,6 +874,12 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   The [mutation reference](source-mutations.md#profile-schema) defines how lspcheck validates `[mutation]`.
 
 ## Report
+- For server runs, `--brief` hides `PASS`, `SKIP` and `N/E` rows in the terminal. Counts, mutation
+  evidence, saved reports and exit status still use the full selection. If no session started
+  and every attempt failed for the same reason, the terminal shows one workspace or launch
+  error in place of the dependent `ERROR` rows. If the lifecycle scenario stopped at `initialize`,
+  the terminal can explain why J4, L4 or L6 couldn't run even when L2 was omitted or skipped.
+  This context stays separate from the verdicts.
 - [`lspcheck baseline REFERENCE.json --output BASELINE.json`](portable-baselines.md) projects a reviewed
   report into `lspcheck-baseline-v1`. The [exporter](../src/compare/baseline.rs) checks the local version
   and catalogue, validates the public settings and rejects errors and interrupted runs. It publishes a

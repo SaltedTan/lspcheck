@@ -3,9 +3,9 @@
 
 //! The terminal summary, the JSON report, JUnit XML and a Markdown summary.
 
-use crate::checks::{self, Area, Basis, CheckResult, MutationSummary, ScenarioRun, Verdict};
+use crate::checks::{self, Area, Basis, CheckResult, MutationSummary, ScenarioRun, StartupError, Verdict};
 use serde_json::{Value, json};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 /// The JSON report's schema identifier.
@@ -94,12 +94,45 @@ pub fn counts_line(results: &[&CheckResult]) -> String {
     )
 }
 
-/// The terminal summary. Its header names the profile, when one was used.
+/// Group dependent errors only if every attempted session failed to start
+/// for the same reason. Skipped scenarios and the aggregate have no attempt.
+fn common_start_error(runs: &[ScenarioRun]) -> Option<&StartupError> {
+    if runs.iter().any(|r| r.observed.is_some()) {
+        return None;
+    }
+    let mut errors = runs.iter().filter_map(|r| r.startup_error.as_ref());
+    let first = errors.next()?;
+    errors.all(|e| e == first).then_some(first)
+}
+
+/// L2 may be filtered out, skipped or replaced by an encoding failure
+/// elsewhere. Show the lifecycle reason once when a later check needs it.
+fn explain_initialize(out: &mut impl Write, runs: &[ScenarioRun]) -> std::io::Result<()> {
+    for run in runs {
+        let Some(StartupError::Initialize(reason)) = &run.startup_error else { continue };
+        if run.results.iter().any(|r| r.id == "L2" && r.verdict != Verdict::Skip && r.detail.contains(reason))
+            || !run.results.iter().any(|r| r.id != "L2" && r.verdict == Verdict::Error)
+        {
+            continue;
+        }
+        writeln!(out, "  Lifecycle stopped at initialize: {reason:?}")?;
+        if run.transcript.is_some() {
+            writeln!(out, r#"  Check the transcript for server stderr (lines with "dir":"err")."#)?;
+        } else {
+            writeln!(out, "  Run again with --transcripts DIR to capture the server's stderr.")?;
+        }
+    }
+    Ok(())
+}
+
+/// The terminal summary. Brief mode filters check rows only. The counts
+/// always cover every selected check.
 pub fn print_terminal(
     out: &mut impl Write,
     server: &str,
     profile: Option<&Path>,
     runs: &[ScenarioRun],
+    brief: bool,
 ) -> std::io::Result<()> {
     let mut header = format!("lspcheck {} — {server}", env!("CARGO_PKG_VERSION"));
     if let Some(path) = profile {
@@ -112,8 +145,31 @@ pub fn print_terminal(
     if let Some(line) = server_messages(runs) {
         writeln!(out, "  server messages: {line}")?;
     }
+    let common = common_start_error(runs);
+    match common {
+        Some(StartupError::Launch(kind, message)) => {
+            writeln!(out, "  ERROR  could not start the server: {message}")?;
+            let hint = match kind {
+                ErrorKind::NotFound => "Check the executable's path or PATH and any script interpreter it needs.",
+                ErrorKind::PermissionDenied => "Check that you have permission to run the server executable.",
+                _ => "Check the server command and its arguments.",
+            };
+            writeln!(out, "         {hint}")?;
+        }
+        Some(StartupError::Workspace(message)) => {
+            writeln!(out, "  ERROR  {message}")?;
+            writeln!(out, "         Check that the temporary directory is writable and profile files are readable.")?;
+        }
+        _ => explain_initialize(out, runs)?,
+    }
     let results = ordered(runs);
     for r in &results {
+        if common.is_some() && r.blocked_by_startup {
+            continue;
+        }
+        if brief && !matches!(r.verdict, Verdict::Fail | Verdict::Error) {
+            continue;
+        }
         let c = checks::info(r.id);
         writeln!(out, "  {:<5} {:<3} {:<6}  {}", r.verdict.label(), c.id, c.basis.label(), c.title)?;
         if !r.detail.is_empty() {
@@ -445,6 +501,7 @@ mod tests {
             id,
             verdict,
             detail: detail.into(),
+            blocked_by_startup: false,
             causes: Default::default(),
             pending_causes: Vec::new(),
             methods: Default::default(),
@@ -457,7 +514,7 @@ mod tests {
     }
 
     fn scenario(results: Vec<CheckResult>) -> ScenarioRun {
-        ScenarioRun { name: "test", results, observed: None, transcript: None, mutation: None }
+        ScenarioRun { name: "test", results, observed: None, startup_error: None, transcript: None, mutation: None }
     }
 
     fn server() -> Vec<String> {
@@ -644,6 +701,7 @@ mod tests {
                         name: "unstarted",
                         results: vec![],
                         observed: None,
+                        startup_error: None,
                         transcript: None,
                         mutation: None,
                     },
@@ -651,6 +709,7 @@ mod tests {
                         name: "framing",
                         results: vec![],
                         observed: None,
+                        startup_error: None,
                         transcript: recorded.then(|| PathBuf::from("evidence/framing.jsonl")),
                         mutation: None,
                     },
@@ -658,6 +717,7 @@ mod tests {
                         name: "lifecycle",
                         results: vec![],
                         observed: None,
+                        startup_error: None,
                         transcript: recorded.then(|| PathBuf::from("evidence/lifecycle.jsonl")),
                         mutation: None,
                     },
@@ -665,14 +725,13 @@ mod tests {
                         name: "all",
                         results: vec![aggregate],
                         observed: None,
+                        startup_error: None,
                         transcript: None,
                         mutation: None,
                     },
                 ];
                 let expected = recorded && matches!(verdict, Verdict::Fail | Verdict::Error);
-                let mut terminal = Vec::new();
-                print_terminal(&mut terminal, "gopls serve", None, &runs).unwrap();
-                let terminal = String::from_utf8(terminal).unwrap();
+                let terminal = render_terminal(&runs, false);
                 let xml = junit_report(&server(), &runs);
                 let markdown = markdown_report(&server(), &runs);
                 assert_eq!(terminal.contains("transcripts: evidence\n"), expected, "{terminal}");
@@ -700,11 +759,7 @@ mod tests {
         let mut run = scenario(vec![result("M1", Verdict::Pass, "")]);
         let mut summary = MutationSummary { seed: 7, cases: 4, ..MutationSummary::default() };
         run.mutation = Some(summary.clone());
-        let line = |runs: &[ScenarioRun]| {
-            let mut terminal = Vec::new();
-            print_terminal(&mut terminal, "x", None, runs).unwrap();
-            (String::from_utf8(terminal).unwrap(), markdown_report(&server(), runs))
-        };
+        let line = |runs: &[ScenarioRun]| (render_terminal(runs, false), markdown_report(&server(), runs));
         let (terminal, markdown) = line(std::slice::from_ref(&run));
         assert!(!terminal.contains("server messages") && !markdown.contains("Server messages"), "{terminal}");
         summary.messages = checks::ServerMessages {
@@ -745,11 +800,79 @@ mod tests {
             method: "window/logMessage".into(),
             message: "again".into(),
         });
+        summary.isolated.push(checks::Isolated {
+            case: 3,
+            transcript: Some("case-3.jsonl".into()),
+            reproduced: Some(true),
+            detail: "reproduced alone".into(),
+        });
+        run.transcript = Some(PathBuf::from("out/mutation.jsonl"));
         run.mutation = Some(summary);
+        let brief = render_terminal(std::slice::from_ref(&run), true);
+        assert!(brief.contains("mutation seed 7, 4 cases") && brief.contains("server messages: 1 warning"), "{brief}");
+        assert!(brief.contains("mutation case 3 alone: reproduced alone"), "{brief}");
+        let evidence = Path::new("out").join("case-3.jsonl");
+        assert!(brief.contains(&format!("transcript: {}", evidence.display())), "{brief}");
         assert!(
             line(&[run]).0.contains(r#"(first ones, case 3, window/showMessage: "crashed | \"here\"\nstack"; case 4, window/logMessage: "again")"#),
             "every kept message is quoted"
         );
+    }
+
+    fn render_terminal(runs: &[ScenarioRun], brief: bool) -> String {
+        let mut out = Vec::new();
+        print_terminal(&mut out, "gopls serve", None, runs, brief).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn distinct_startup_errors_keep_their_check_rows() {
+        let mut a = scenario(vec![result("L1", Verdict::Error, "missing server")]);
+        a.results[0].blocked_by_startup = true;
+        a.startup_error = Some(StartupError::Launch(ErrorKind::NotFound, "missing server".into()));
+        let mut b = scenario(vec![result("L4", Verdict::Error, "access denied")]);
+        b.results[0].blocked_by_startup = true;
+        b.startup_error = Some(StartupError::Launch(ErrorKind::PermissionDenied, "access denied".into()));
+        let text = render_terminal(&[a, b], true);
+        assert!(text.contains("ERROR L1") && text.contains("missing server"), "{text}");
+        assert!(text.contains("ERROR L4") && text.contains("access denied"), "{text}");
+    }
+
+    #[test]
+    fn terminal_keeps_an_independent_validation_error_when_no_session_started() {
+        let mut failed = scenario(vec![]);
+        failed.startup_error = Some(StartupError::Workspace("missing directory".into()));
+        let mut k2 = result("K2", Verdict::Error, "couldn't start validating");
+        k2.scenario = "all";
+        let text = render_terminal(&[failed, scenario(vec![k2])], true);
+        assert!(text.contains("missing directory") && text.contains("couldn't start validating"), "{text}");
+    }
+
+    #[test]
+    fn brief_filters_rows_and_their_details_but_counts_every_result() {
+        let mut run = scenario(vec![
+            result("F1", Verdict::Pass, "clean detail"),
+            result("L1", Verdict::Skip, "skipped detail"),
+            result("D1", Verdict::NotExercised, "unused detail"),
+        ]);
+        let clean = render_terminal(std::slice::from_ref(&run), true);
+        assert_eq!(clean.lines().count(), 2, "{clean}");
+        assert!(clean.starts_with(&format!("lspcheck {} — gopls serve\n", env!("CARGO_PKG_VERSION"))));
+        assert!(clean.contains("3 checks: 1 pass") && clean.contains("1 skipped, 1 not exercised"), "{clean}");
+
+        run.results.push(result("L7", Verdict::Fail, "wrong status"));
+        run.results.push(result("J1", Verdict::Error, "couldn't tell"));
+        run.transcript = Some(PathBuf::from("test.jsonl"));
+        let runs = [run];
+        let full = render_terminal(&runs, false);
+        let brief = render_terminal(&runs, true);
+        assert_eq!(brief.lines().last(), full.lines().last());
+        assert!(brief.find("ERROR J1").unwrap() < brief.find("FAIL  L7").unwrap(), "{brief}");
+        assert!(brief.contains("wrong status") && brief.contains("couldn't tell"), "{brief}");
+        assert_eq!(brief.matches("transcript: test.jsonl").count(), 2, "{brief}");
+        for hidden in ["PASS  F1", "SKIP  L1", "N/E   D1", "clean detail", "skipped detail", "unused detail"] {
+            assert!(full.contains(hidden) && !brief.contains(hidden), "{hidden:?}: {brief}");
+        }
     }
 
     #[test]
