@@ -102,9 +102,15 @@ arm64) and Windows (x86_64). It tests each binary against the stand-in on its ow
 archives and `SHA256SUMS`. On a tag push, `.github/workflows/release.yml` calls that build, attests provenance
 and publishes the release. A pull request that changes either workflow and a manual run (including one targeting
 a tag) use *Unreleased* notes and stop after assembly. Published `v*` tags cannot be moved or deleted.
+
+Keep related changes under *Unreleased* while development continues. Portable baselines are tied to the
+lspcheck version, so grouping changes lets users refresh their baselines once per release. Keep installation
+commands and CI downloads on the last published tag until the new archives and checksums are available.
+
 To release version X.Y.Z:
 
 1. In a pull request, set `version` in `Cargo.toml` (and `Cargo.lock`), and rename the changelog's *Unreleased*
    heading to `## X.Y.Z (YYYY-MM-DD)`, with a fresh empty *Unreleased* above it. The release notes are that section.
 2. After it merges, the maintainer tags the merge commit `vX.Y.Z` and pushes the tag. The workflow refuses a tag that
    doesn't match `Cargo.toml`, or a version the changelog has no section for.
+3. Verify the published archives and checksums, then update the install instructions, examples and CI pins together.

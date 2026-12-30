@@ -5,8 +5,8 @@ from a private workspace. Use `lspcheck baseline` to save just the evidence need
 Keep the full report privately so you can investigate changes.
 
 Portable baselines require lspcheck 0.10.0 or later. A baseline is tied to the version that created it.
-When [upgrading CI to 0.13.0](../examples/ci/README.md#upgrade-to-v0130), rerun the reference server
-and export a fresh baseline before switching the workflow.
+When [upgrading CI](../examples/ci/README.md#upgrade-to-v0120), rerun the reference server and export
+a fresh baseline before switching the workflow. Keep development baselines separate from release baselines.
 
 ## Create and review a baseline
 
@@ -44,8 +44,8 @@ accept the regression.
 
 Each row keeps the catalogue ID, basis and verdict. A failure on a check that records
 [cause codes](regression-comparison.md#failure-causes) also keeps a sorted list of distinct codes.
-Version 0.13.0 adds D6, L1 and R2 to J2, J4, J5, K1, K2, L5 and R1. A reviewed duplicate reply
-looks like this.
+Version 0.12.0 records codes for J2, J4, J5, K1, K2, L5 and R1. The development build also
+records D6, L1 and R2. A reviewed duplicate reply looks like this.
 
 ```json
 {"id":"J2","basis":"MUST","verdict":"fail","causes":["duplicate-reply"]}
@@ -69,8 +69,8 @@ hashes of private values because a digest can confirm a guess about a short valu
 - Resolve every `ERROR` and get at least one `PASS` or `FAIL`. For a mutation run, finish every
   requested case. A stop during the last case still counts as an interruption. M1 to M3 require
   a recorded plan unless they were skipped or the scenario failed to start.
-- Use the same lspcheck version to run, export and compare. Version 0.13.0 rejects a 0.12.0
-  report at export and a 0.12.0 portable baseline at comparison. Both commands exit 2.
+- Use the same lspcheck binary to run, export and compare. A different version in the reference
+  report at export or in the portable baseline at comparison makes the command exit 2.
   Rerun the reference server after an upgrade or if a failure lacks the required cause codes.
 - Both inputs need recognised host values and settings, valid mutation plans, unique catalogue IDs
   with their correct bases, and valid cause codes where present. For example, K2 can record a

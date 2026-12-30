@@ -445,7 +445,8 @@ impl Finding {
     fn explanation(&self) -> String {
         let mut notes = String::new();
         if !self.new_causes.is_empty() {
-            write!(notes, " (new: {})", self.new_causes.join(", ")).unwrap();
+            let prefix = if self.before == Some(Verdict::Fail) { "new: " } else { "" };
+            write!(notes, " ({prefix}{})", self.new_causes.join(", ")).unwrap();
         } else if self.change == Change::Lost && self.after == Some(Verdict::Fail) {
             notes.push_str(" (missing failure causes)");
         } else if self.change == Change::Changed
@@ -617,6 +618,9 @@ fn compare(baseline: &Report, current: &Report, strict: bool) -> Result<Comparis
                     change = Change::NewFailure;
                 }
             }
+        } else if matches!(change, Change::Regression | Change::NewFailure) {
+            // No previous failure to subtract. Report every observed cause.
+            new_causes = row.causes.clone();
         }
         let mut finding = Finding {
             id: row.id.clone(),
@@ -758,6 +762,35 @@ mod tests {
     }
 
     #[test]
+    fn first_failures_show_all_recorded_causes_even_without_a_previous_verdict() {
+        let current = Report::parse(
+            &json!({
+                "schema": SCHEMA, "lspcheck": "0.6.0",
+                "results": [
+                    {"id":"L4", "basis":"MUST", "verdict":"pass"},
+                    {"id":"J2", "basis":"MUST", "verdict":"fail", "detail":"PRIVATE",
+                     "causes":["unsent-id", "duplicate-reply"]}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for prior in [Some(Pass), Some(Skip), Some(NotExercised), Some(Verdict::Error), None] {
+            let mut before = report(&[("L4", Pass)]);
+            if let Some(verdict) = prior {
+                before.results.extend(report(&[("J2", verdict)]).results);
+            }
+            let result = compare(&before, &current, false).unwrap();
+            assert_eq!(result.status, 1);
+            assert_eq!(result.results[1].change, if prior == Some(Pass) { Regression } else { NewFailure });
+            assert_eq!(json!(result)["results"][1]["new_causes"], json!(["duplicate-reply", "unsent-id"]));
+            for text in [result.terminal(), result.markdown()] {
+                assert!(text.contains("duplicate-reply, unsent-id") && !text.contains("PRIVATE"), "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn cause_sets_are_optional_but_losing_recorded_evidence_is_incomplete() {
         let old = report(&[("J2", Fail), ("J5", Fail)]);
         let mut recorded = report(&[("J2", Fail), ("J5", Fail)]);
@@ -770,6 +803,7 @@ mod tests {
         let mixed = compare(&old, &recorded, true).unwrap();
         assert_eq!(mixed.status, 0);
         assert_eq!(json!(mixed)["warnings"], json!(["causes"]));
+        assert!(json!(mixed)["results"][0].get("new_causes").is_none());
         assert!(mixed.markdown().contains("baseline lacks failure causes"));
         let lost = compare(&recorded, &old, false).unwrap();
         assert_eq!(lost.status, 2);

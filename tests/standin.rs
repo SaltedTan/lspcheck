@@ -5996,6 +5996,7 @@ fn compare_worked_example_shows_regression_fix_and_warning() {
     assert_eq!(status, 1, "{out}\n{err}");
     let regression = compare_row(&out, "REGRESSION");
     assert!(regression.contains("J2") && regression.contains("MUST") && regression.contains("PASS -> FAIL"), "{out}");
+    assert!(regression.contains("duplicate-reply"), "{out}");
     let fixed = compare_row(&out, "FIXED");
     assert!(fixed.contains("L3") && fixed.contains("POLICY") && fixed.contains("FAIL -> PASS"), "{out}");
     assert!(out.contains("1 regression, 1 fixed, 1 unchanged"), "{out}");
@@ -6535,7 +6536,8 @@ fn portable_baseline_catches_regressions_fixes_and_lost_coverage() {
     let current = run(&["--fault", "reply-twice"], &only);
     let (status, out, err) = compare_reports(&baseline, &current.report, &["--strict"]);
     assert_eq!(status, 1, "{out}\n{err}");
-    assert!(compare_row(&out, "REGRESSION").contains("J2"), "{out}");
+    let regression = compare_row(&out, "REGRESSION");
+    assert!(regression.contains("J2") && regression.contains("duplicate-reply"), "{out}");
     assert!(compare_row(&out, "FIXED").contains("L3"), "{out}");
     assert!(err.is_empty(), "{err}");
 
