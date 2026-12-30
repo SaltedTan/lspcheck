@@ -2,32 +2,25 @@
 
 ## Unreleased
 
-## 0.13.0 (2026-12-30)
-
-Suppose a language server used to accept invalid parameters and now exits when it receives them.
-Both runs fail R2. With v0.13.0, `lspcheck compare --strict` reports `params:server-exit` as a new
-failure and exits 1.
-
-**Upgrading from 0.12.0** — Rerun the reference server with 0.13.0 and export a fresh portable
-baseline. If CI reads the baseline from the base commit,
-[merge the new file before switching the workflow](https://github.com/SaltedTan/lspcheck/blob/v0.13.0/examples/ci/README.md#upgrade-to-v0130).
-You can still compare two full reports from the same older version.
+Development builds identify themselves as `0.13.0-dev`. Keep using v0.12.0 for CI until you
+are ready to rerun the reference server and export a new baseline with the next release.
 
 ### Added
 
-- Full reports and portable baselines record [failure causes](https://github.com/SaltedTan/lspcheck/blob/v0.13.0/docs/regression-comparison.md#failure-causes)
-  for three more checks. D6 identifies which selection range rules failed, including during
-  mutation. L1 tracks replies to notifications separately from wrong or missing answers to
-  requests before `initialize`. R2 distinguishes an unexpected result, a malformed reply, silence
-  and a server exit. It identifies whether the invalid request or the follow-up probe failed.
+- `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
+  on three more checks. D6 identifies which selection range rule failed. L1 tracks replies to
+  pre-initialisation notifications separately from wrong or missing answers to requests.
+  R2 distinguishes an unexpected result, a malformed reply, silence and a server exit. It also
+  identifies whether the failure occurred on the invalid request or the follow-up probe.
 - A new D6 cause fails CI by default. New L1 and R2 causes appear in the comparison and fail CI
-  with `--strict`. The checks themselves use the same verdict rules.
+  with `--strict`. The verdict rules are unchanged. Rerun the reference server and export a fresh
+  portable baseline to record the new codes.
 
 ### Documentation
 
-- The [GitHub Actions guide](https://github.com/SaltedTan/lspcheck/blob/v0.13.0/examples/ci/README.md)
-  explains how to upgrade a portable baseline in two pull requests and interpret a new failure
-  on a check that already failed.
+- The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
+  now pin v0.12.0. The guide shows how to read a new R1 failure cause with `--strict` and points
+  the upgrade steps to the pinned workflow.
 
 ## 0.12.0 (2026-12-29)
 
