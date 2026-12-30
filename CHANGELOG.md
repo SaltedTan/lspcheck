@@ -11,14 +11,17 @@ are ready to rerun the reference server and export a new baseline with the next 
   baseline. Missing methods make the comparison incomplete even if K1 passes on the rest.
   Both runs must record at least one method. The default and `--strict` behaviour are unchanged.
 - `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
-  on six more checks. D4 identifies the unanswered request and whether the server exited or
+  on ten more checks. D4 identifies the unanswered request and whether the server exited or
   closed its output. L3 distinguishes a second `initialize` from the probe that follows it.
   L4 distinguishes a wrong or missing `shutdown` reply from an exit after a valid reply.
-  D6 identifies which selection range rule failed. L1 tracks replies to
+  D6 identifies which selection range rule failed. F1 records each kind of framing problem,
+  even when the detail shows only the first. L1 tracks replies to
   pre-initialisation notifications separately from wrong or missing answers to requests.
+  L6 and L7 distinguish an unexpected exit status from a server that stayed running.
   R2 distinguishes an unexpected result, a malformed reply, silence and a server exit. It also
   identifies whether the failure occurred on the invalid request or the follow-up probe.
-- A new D6 or L4 cause fails CI by default. New D4, L1, L3 and R2 causes affect the exit
+  R4 identifies which unusual request IDs went unanswered.
+- A new D6, F1 or L4 cause fails CI by default. New D4, L1, L3, L6, L7, R2 and R4 causes affect the exit
   status with `--strict`. Rerun the reference server and export a fresh portable baseline to
   record the new codes.
 
@@ -37,6 +40,8 @@ are ready to rerun the reference server and export a new baseline with the next 
 
 ### Documentation
 
+- The [gopls example](docs/comparison-inputs.md#why-gopls-results-vary) explains how an unfinished
+  frame can prevent baseline export and why D1 coverage can vary on the same server release.
 - The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)
   now pin v0.12.0. The guide shows how to read a new R1 failure cause with `--strict` and points
   the upgrade steps to the pinned workflow.

@@ -40,6 +40,58 @@ Those 38 reports gave 476 comparisons. The only changes were D4 on Ruff and D1 o
 JSON and Markdown agreed with the recorded verdicts. The comparisons share reports, so these counts
 cannot estimate how often a server will vary.
 
+## Why gopls results vary
+
+Two things can change even with the same gopls binary and mutation seed. Look at the check IDs
+before deciding whether to update a baseline.
+
+**F1 fails at exit.** In 12 of 26 runs, gopls closed stdout after declaring a 139-byte frame
+but before sending any of its body. In every case gopls had answered `shutdown`, lspcheck had sent
+`exit` and the process exited with status 0. lspcheck saw the stream end before it took any steps
+to stop the server. A successful process exit can pass L6 even when the output fails F1.
+
+In complete runs we saw a 139-byte `window/logMessage` about session shutdown. gopls
+[queues logs in the background](https://go.googlesource.com/tools/+/1f9922d1dcc5836d5c5bcb552c8fed230f885372/gopls/internal/protocol/context.go#44)
+and [writes the header and body separately](https://go.googlesource.com/tools/+/24a65270771e7a9b6b3385b45eefaf454a2439d2/internal/jsonrpc2/stream.go#159).
+Closing the connection between those writes would explain the trace. The header alone cannot
+identify the missing message.
+
+With the development build, comparing a run where F1 passed to one with this problem exits 1.
+
+```console
+REGRESSION   F1   MUST    PASS -> FAIL (truncated-body)
+ERROR        J1   MUST    PASS -> ERROR
+ERROR        J5   MUST    PASS -> ERROR
+ERROR        J7   MUST    PASS -> ERROR
+ERROR        K2   MUST    PASS -> ERROR
+1 regression, 5 known failures, 4 errors, 32 unchanged
+```
+
+The four checks need to inspect every frame to pass. J2 found a duplicate reply elsewhere, so
+its failure stands. No reply could have been hidden in zero body bytes, so checks such as K1
+can still judge the replies they waited for. The [stock matrix](../ci/stock-servers/gopls.verdicts)
+allows these observed verdicts. The errors prevent [portable baseline export](portable-baselines.md#when-a-baseline-is-refused).
+
+**D1 loses coverage.** In 13 of the 16 mutation runs, gopls sent diagnostics for document version 10
+and D1 passed. In one case the diagnostics arrived just after lspcheck sent version 11. D1 could
+still use the text of version 10 because the notification named it. In the other three runs gopls
+skipped version 10 and D1 had no informative positions to judge. LSP allows this. A change from
+`PASS` to `N/E` alone exits 2.
+
+### Repeat the gopls checks
+
+We used gopls v0.24.0 and Go 1.27.3 on Linux x86-64 with lspcheck at `e5ddf07`. Run the
+[command above](#repeating-the-release-checks) with `server=gopls` ten times without mutation
+and sixteen times with `--mutate --mutation-seed 20261115 --mutation-cases 10`. Set
+`GOPROXY=off` and use a fresh home, Go cache and output directory per run. We used up to
+six concurrent runs, with the last six mutation runs sharing two cores. These counts describe
+one machine and workload.
+
+We repeated three runs of each kind with the build that records F1 causes. Two default runs had
+the same truncated frame. One mutation run exercised D1 and two didn't. To check the comparison
+above, use a default run where F1 passed as the baseline and one where F1 failed as the
+current report. Keep all reports, including those that couldn't be exported.
+
 ## Method coverage and document requests
 
 K1 can pass on both releases even when it judges fewer methods. For example, with the

@@ -2149,19 +2149,20 @@ async fn not_json(ctx: &mut Ctx<'_>) {
     }
 }
 
-/// Requests whose ids cover the less common values allowed by LSP 3.17.
-fn odd_request_ids() -> Vec<Id> {
-    vec![
-        Id::int(0),
-        Id::int(-1),
-        Id::int(i32::MAX.into()),
-        Id::int(i32::MIN.into()),
-        Id::Str(String::new()),
-        Id::Str("a".repeat(1000)),
-        Id::Str("é中😀𝄞".into()),
-        Id::Str("7".into()),
+/// R4's probes and their public cause codes. The comparator accepts only
+/// these names, never a request or response id from a report.
+pub(crate) static ODD_REQUEST_IDS: std::sync::LazyLock<[(Id, &str); 8]> = std::sync::LazyLock::new(|| {
+    [
+        (Id::int(0), "zero"),
+        (Id::int(-1), "minus-one"),
+        (Id::int(i32::MAX.into()), "max-integer"),
+        (Id::int(i32::MIN.into()), "min-integer"),
+        (Id::Str(String::new()), "empty-string"),
+        (Id::Str("a".repeat(1000)), "long-string"),
+        (Id::Str("é中😀𝄞".into()), "non-ascii-string"),
+        (Id::Str("7".into()), "numeric-string"),
     ]
-}
+});
 
 fn describe_odd_id(id: &Id) -> String {
     match id {
@@ -2176,8 +2177,8 @@ fn describe_odd_id(id: &Id) -> String {
 /// One-at-a-time probes for valid request ids outside the usual positive range.
 /// Returns whether initialize succeeded, so the scenario can end gracefully.
 async fn odd_ids(ctx: &mut Ctx<'_>) -> bool {
-    let ids = odd_request_ids();
-    for id in &ids {
+    let ids = &*ODD_REQUEST_IDS;
+    for (id, _) in ids {
         // Keep initialize's random id and every later generated id clear of
         // the values this scenario deliberately sends.
         ctx.s.reserve_id(id.clone());
@@ -2193,21 +2194,21 @@ async fn odd_ids(ctx: &mut Ctx<'_>) -> bool {
     let started = ctx.s.elapsed();
     let mut missing = Vec::new();
     let mut undelivered = Vec::new();
-    let mut missing_windows = Vec::new();
+    let mut missing_causes = Vec::new();
     // Unanswered ids that got a message with the id but no outcome.
     let mut outcomeless_ids = Vec::new();
     // The answers lspcheck took, by index: one read after a message with the
     // id but no outcome is unmatched in the session, but isn't a mangled id.
     let mut answers = Vec::new();
     let mut stopped = None;
-    for (index, id) in ids.iter().enumerate() {
+    for (index, (id, cause)) in ids.iter().enumerate() {
         let sent = ctx.s.elapsed();
         let answer = call_for_answer(&mut ctx.s, id, t).await;
         match answer {
             Ok(i) => answers.push(i),
             Err(CallError::Wait(error)) => {
                 missing.push(describe_odd_id(id));
-                missing_windows.push((sent, ctx.s.elapsed()));
+                missing_causes.push((*cause, sent, ctx.s.elapsed()));
                 if outcomeless(&ctx.s, id).is_some() {
                     outcomeless_ids.push(describe_odd_id(id));
                 }
@@ -2217,12 +2218,12 @@ async fn odd_ids(ctx: &mut Ctx<'_>) -> bool {
                         None if !ctx.s.is_alive() => Some("the server exited".into()),
                         None => Some("the server closed its stdout".into()),
                     };
-                    undelivered.extend(ids[index + 1..].iter().map(describe_odd_id));
+                    undelivered.extend(ids[index + 1..].iter().map(|(id, _)| describe_odd_id(id)));
                     break;
                 }
             }
             Err(CallError::Write(error)) => {
-                undelivered.extend(ids[index..].iter().map(describe_odd_id));
+                undelivered.extend(ids[index..].iter().map(|(id, _)| describe_odd_id(id)));
                 stopped = ctx
                     .s
                     .wait_exit(Instant::now() + ctx.cfg.exit_timeout)
@@ -2276,9 +2277,10 @@ async fn odd_ids(ctx: &mut Ctx<'_>) -> bool {
         }
         ctx.fail("R4", format!("{before}{}{after}{tail}", missing.join(", ")));
         let r = ctx.results.last_mut().expect("just reported");
-        r.absent_at = missing_windows;
-        // Settling lists only the ids whose waits lspcheck read in full if
-        // another's may have hidden a reply.
+        // Settle the detail and each cause against the same wait. A skipped
+        // frame can excuse one id even when another still fails R4.
+        r.absent_at = missing_causes.iter().map(|&(_, from, to)| (from, to)).collect();
+        r.pending_causes = missing_causes;
         r.absent_detail = Some(AbsentDetail::all(missing, before.into(), after.into(), "id(s) ".into(), tail));
         return true;
     }
@@ -4659,7 +4661,10 @@ async fn judge_exit(ctx: &mut Ctx<'_>, id: &'static str, code: i32) {
     let after = |at: Duration| format!("{} s after exit", seconds_3(at.saturating_sub(sent)));
     match ctx.s.serve_after_exit(ctx.cfg.exit_timeout).await {
         ExitWait::Exited(status) if status.code() == Some(code) => ctx.pass(id),
-        ExitWait::Exited(status) => ctx.fail(id, format!("exited with {}", session::describe_status(status))),
+        ExitWait::Exited(status) => {
+            ctx.fail(id, format!("exited with {}", session::describe_status(status)));
+            ctx.cause("wrong-status");
+        }
         ExitWait::Running(quiet) => {
             let running = format!("still running {}", after(quiet.seen));
             let detail = match &quiet.after {
@@ -4670,6 +4675,7 @@ async fn judge_exit(ctx: &mut Ctx<'_>, id: &'static str, code: i32) {
                 ),
             };
             ctx.fail(id, detail);
+            ctx.cause("still-running");
             let r = ctx.results.last_mut().expect("just reported");
             r.unless_missed = Some(Recheck::StillRunning(quiet));
         }
@@ -7740,15 +7746,26 @@ fn cross(id: &str, runs: &[ScenarioRun], failures: Vec<String>, pass_detail: &st
 }
 
 fn judge_f1(runs: &[ScenarioRun]) -> CheckResult {
+    let mut causes = BTreeSet::new();
     let failures = observed(runs)
         .filter_map(|(name, o)| {
             let (at, p) = o.problems.first()?;
+            // The detail shows only the first problem in each scenario.
+            for (_, problem) in &o.problems {
+                causes.insert(match problem {
+                    Problem::Garbage(_) => "stray-bytes",
+                    Problem::BadHeader { .. } => "bad-header",
+                    Problem::NotJson { .. } => "invalid-json",
+                    Problem::Truncated { .. } => "truncated-body",
+                });
+            }
             let more = o.problems.len() - 1;
             let tail = if more > 0 { format!(" (and {more} more)") } else { String::new() };
             Some(format!("in {name} at {} ms: {p}{tail}", at.as_millis()))
         })
         .collect();
-    let r = cross("F1", runs, failures, "", true);
+    let mut r = cross("F1", runs, failures, "", true);
+    r.causes = causes.into_iter().map(str::to_owned).collect();
     // lspcheck may have cut the frame short itself, and a Content-Length
     // larger than the body that was coming looks the same.
     if r.verdict == Verdict::Pass

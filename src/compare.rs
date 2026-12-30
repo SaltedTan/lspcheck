@@ -97,66 +97,76 @@ fn k1_method(name: &str) -> bool {
 
 // The output can appear in CI logs and Markdown. Accept only public rule
 // names and methods from the K1 table or K2 model, never report prose.
-fn valid_cause(id: &str, code: &str) -> bool {
-    match id {
-        "D4" => matches!(
-            code,
-            "closed:unanswered"
-                | "closed:server-lost"
-                | "disk:unanswered"
-                | "disk:server-lost"
-                | "missing:unanswered"
-                | "missing:server-lost"
-                | "plain:unanswered"
-                | "plain:server-lost"
-        ),
-        "D6" => matches!(code, "entry-count" | "position-outside" | "parent-containment"),
-        "J2" => matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
-        "J4" => {
+// A portable reference needs causes exactly when the check records them.
+fn cause_validator(id: &str) -> Option<fn(&str) -> bool> {
+    Some(match id {
+        "D4" => |code| {
+            matches!(
+                code,
+                "closed:unanswered"
+                    | "closed:server-lost"
+                    | "disk:unanswered"
+                    | "disk:server-lost"
+                    | "missing:unanswered"
+                    | "missing:server-lost"
+                    | "plain:unanswered"
+                    | "plain:server-lost"
+            )
+        },
+        "D6" => |code| matches!(code, "entry-count" | "position-outside" | "parent-containment"),
+        "F1" => |code| matches!(code, "stray-bytes" | "bad-header" | "invalid-json" | "truncated-body"),
+        "J2" => |code| matches!(code, "duplicate-reply" | "early-reply" | "unsent-id"),
+        "J4" => |code| {
             matches!(code, "plain:wrong-response" | "plain:unanswered" | "dollar:wrong-response" | "dollar:unanswered")
-        }
-        "J5" => matches!(
-            code,
-            "batch"
-                | "non-object"
-                | "jsonrpc"
-                | "method"
-                | "missing-method-or-id"
-                | "result-and-error"
-                | "missing-outcome"
-                | "error-code"
-                | "error-message"
-                | "params"
-                | "response-id-type"
-                | "response-id-range"
-                | "request-id-null"
-                | "request-id-type"
-                | "request-id-range"
-        ),
-        "K1" => k1_method(code),
-        "K2" => match code.split_once(':') {
+        },
+        "J5" => |code| {
+            matches!(
+                code,
+                "batch"
+                    | "non-object"
+                    | "jsonrpc"
+                    | "method"
+                    | "missing-method-or-id"
+                    | "result-and-error"
+                    | "missing-outcome"
+                    | "error-code"
+                    | "error-message"
+                    | "params"
+                    | "response-id-type"
+                    | "response-id-range"
+                    | "request-id-null"
+                    | "request-id-type"
+                    | "request-id-range"
+            )
+        },
+        "K1" => k1_method,
+        "K2" => |code| match code.split_once(':') {
             Some(("result", method)) => method != "shutdown" && metamodel::model().result(method).is_some(),
             Some((role @ ("request" | "notification"), method)) => {
                 metamodel::model().server_params(method, role == "request").is_some()
             }
             _ => false,
         },
-        "L1" => matches!(code, "wrong-response" | "unanswered" | "notification-reply"),
-        "L3" => matches!(code, "initialize:wrong-response" | "initialize:unanswered" | "probe:unanswered"),
-        "L4" => matches!(code, "wrong-response" | "unanswered" | "premature-exit"),
-        "L5" => matches!(code, "wrong-response" | "unanswered"),
-        "R1" => matches!(code, "wrong-response" | "server-exit" | "unanswered"),
-        "R2" => matches!(
-            code,
-            "params:unexpected-result"
-                | "params:malformed-response"
-                | "params:server-exit"
-                | "params:unanswered"
-                | "probe:server-exit"
-                | "probe:unanswered"
-        ),
-        _ => false,
-    }
+        "L1" => |code| matches!(code, "wrong-response" | "unanswered" | "notification-reply"),
+        "L3" => |code| matches!(code, "initialize:wrong-response" | "initialize:unanswered" | "probe:unanswered"),
+        "L4" => |code| matches!(code, "wrong-response" | "unanswered" | "premature-exit"),
+        "L5" => |code| matches!(code, "wrong-response" | "unanswered"),
+        "L6" | "L7" => |code| matches!(code, "wrong-status" | "still-running"),
+        "R1" => |code| matches!(code, "wrong-response" | "server-exit" | "unanswered"),
+        "R2" => |code| {
+            matches!(
+                code,
+                "params:unexpected-result"
+                    | "params:malformed-response"
+                    | "params:server-exit"
+                    | "params:unanswered"
+                    | "probe:server-exit"
+                    | "probe:unanswered"
+            )
+        },
+        "R4" => |code| crate::checks::ODD_REQUEST_IDS.iter().any(|(_, name)| *name == code),
+        _ => return None,
+    })
 }
 
 impl Row {
@@ -164,12 +174,15 @@ impl Row {
         if self.causes.is_empty() {
             return true;
         }
-        if self.verdict != Verdict::Fail || !self.causes.iter().all(|code| valid_cause(&self.id, code)) {
+        let Some(valid) = cause_validator(&self.id) else {
+            return false;
+        };
+        if self.verdict != Verdict::Fail || !self.causes.iter().all(|code| valid(code)) {
             return false;
         }
         // Each request has one outcome. L1 and R1 can also have an
         // independent violation. R2 only probes after a valid error, and
-        // D4, L3 and L4 stop at their first failure.
+        // D4, L3 and L4 stop at their first failure. L6 and L7 judge one exit each.
         let has = |code: &str| self.causes.iter().any(|c| c == code);
         match self.id.as_str() {
             "J4" => {
@@ -177,7 +190,7 @@ impl Row {
                     || has("dollar:wrong-response") && has("dollar:unanswered"))
             }
             "L1" => !(has("wrong-response") && has("unanswered")),
-            "D4" | "L3" | "L4" | "L5" | "R2" => self.causes.len() == 1,
+            "D4" | "L3" | "L4" | "L5" | "L6" | "L7" | "R2" => self.causes.len() == 1,
             "R1" => !(has("server-exit") && has("unanswered")),
             _ => true,
         }
@@ -890,6 +903,11 @@ mod tests {
             ("D4", Fail, json!(["closed:server-exit"])),
             ("D4", Verdict::Error, json!(["closed:server-lost"])),
             ("D6", Fail, json!(["entry-count", "private"])),
+            ("F1", Fail, json!(["unsent-id"])),
+            ("F1", Fail, json!(["bad-header", "private"])),
+            ("F1", Fail, json!(["stray-bytes", "stray-bytes"])),
+            ("F1", Pass, json!(["invalid-json"])),
+            ("F1", Verdict::Error, json!(["truncated-body"])),
             ("J2", Pass, json!(["unsent-id"])),
             ("J2", Fail, json!([])),
             ("J2", Fail, json!(null)),
@@ -918,12 +936,19 @@ mod tests {
             ("L4", Verdict::Error, json!(["unanswered"])),
             ("L5", Fail, json!(["server-exit"])),
             ("L5", Fail, json!(["wrong-response", "unanswered"])),
+            ("L6", Fail, json!(["wrong-status", "still-running"])),
+            ("L7", Fail, json!(["wrong-status", "still-running"])),
+            ("L6", Fail, json!(["status 2"])),
+            ("L7", Verdict::Error, json!(["still-running"])),
             ("R1", Fail, json!(["server-exit", "unanswered"])),
             ("R1", Fail, json!(["wrong-response\nprivate"])),
             ("R2", Fail, json!(["params:unexpected-result", "probe:server-exit"])),
             ("R2", Fail, json!(["probe:malformed-response"])),
             ("R2", Fail, json!(["private:server-exit"])),
-            ("F1", Fail, json!(["unsent-id"])),
+            ("R4", Fail, json!(["7"])),
+            ("R4", Fail, json!(["long-string", "private"])),
+            ("R4", Pass, json!(["zero"])),
+            ("R3", Fail, json!(["unanswered"])),
         ] {
             assert!(!read(id, verdict, codes).unwrap_err().contains("private"));
         }
@@ -938,7 +963,12 @@ mod tests {
         for code in ["wrong-response", "unanswered", "premature-exit"] {
             read("L4", Fail, json!([code])).unwrap();
         }
+        for id in ["L6", "L7"] {
+            read(id, Fail, json!(["wrong-status"])).unwrap();
+            read(id, Fail, json!(["still-running"])).unwrap();
+        }
         read("D6", Fail, json!(["entry-count", "position-outside", "parent-containment"])).unwrap();
+        read("F1", Fail, json!(["stray-bytes", "bad-header", "invalid-json", "truncated-body"])).unwrap();
         read("J4", Fail, json!(["plain:unanswered", "dollar:wrong-response"])).unwrap();
         read("J4", Fail, json!(["dollar:unanswered", "plain:wrong-response"])).unwrap();
         read("K2", Fail, json!(["request:workspace/configuration", "result:textDocument/hover"])).unwrap();
@@ -946,6 +976,21 @@ mod tests {
         read("L1", Fail, json!(["notification-reply", "unanswered"])).unwrap();
         read("R1", Fail, json!(["wrong-response", "server-exit"])).unwrap();
         read("R1", Fail, json!(["wrong-response", "unanswered"])).unwrap();
+        read(
+            "R4",
+            Fail,
+            json!([
+                "zero",
+                "minus-one",
+                "max-integer",
+                "min-integer",
+                "empty-string",
+                "long-string",
+                "non-ascii-string",
+                "numeric-string"
+            ]),
+        )
+        .unwrap();
     }
 
     #[test]

@@ -141,6 +141,7 @@ the bug or establish that the previous one was fixed.
 | --- | --- |
 | D4 (development build) | The prefix identifies the request about a closed file (`closed`), a file on disk that was never opened (`disk`), a nonexistent file (`missing`), or the final plain request (`plain`). The suffix is `unanswered` or `server-lost`. |
 | D6 (development build) | A `selectionRange` reply has the wrong number of entries (`entry-count`), a range excludes the requested position (`position-outside`), or a parent range excludes part of its child (`parent-containment`). Both the documents and mutation scenarios contribute codes. |
+| F1 (development build) | Bytes outside a frame (`stray-bytes`), an invalid or unfinished header (`bad-header`), invalid JSON in the body (`invalid-json`) or a body that ended early (`truncated-body`). F1 records all kinds observed across the run, even when the detail shows only the first in each scenario. |
 | J2 | A duplicate reply (`duplicate-reply`), a reply before the request (`early-reply`) or a reply to an ID never sent (`unsent-id`). |
 | J4 (since v0.12.0) | Which unknown request failed (`plain` or `dollar` for `$/`) and how (`wrong-response` or `unanswered`). For example, `dollar:wrong-response` means the `$/` request got something other than a well-formed `MethodNotFound` error. |
 | J5 | An envelope rule. For example, an error with a noninteger code and a missing message contributes both `error-code` and `error-message`. |
@@ -150,8 +151,10 @@ the bug or establish that the previous one was fixed.
 | L3 (development build) | The second `initialize` got a result or a malformed error (`initialize:wrong-response`), went unanswered (`initialize:unanswered`), or got a valid error but the next plain request went unanswered (`probe:unanswered`). |
 | L4 (development build) | The server gave a wrong `shutdown` reply (`wrong-response`), left it `unanswered`, or gave a valid reply and exited before the client sent `exit` (`premature-exit`). |
 | L5 (since v0.12.0) | The request after shutdown got a reply other than a well-formed `InvalidRequest` error (`wrong-response`) or went `unanswered`. |
+| L6, L7 (development build) | After `exit`, the server exited with an unexpected status (`wrong-status`) or stayed alive past the deadline (`still-running`). L6 expects status 0 after shutdown. L7 expects status 1 without shutdown. |
 | R1 (since v0.12.0) | The server replied incorrectly to a malformed JSON body (`wrong-response`), exited without answering the next request (`server-exit`), or left that request `unanswered` with no exit observed. |
 | R2 (development build) | The server returned a result for wrongly typed parameters (`params:unexpected-result`), sent a malformed reply (`params:malformed-response`), exited (`params:server-exit`) or left the request unanswered (`params:unanswered`). After a valid error, an exit or missing reply on the follow-up request gives `probe:server-exit` or `probe:unanswered`. |
+| R4 (development build) | Which [request ID](design.md#capabilities-and-robustness) lacked an exact match in a reply. The eight probes are `zero`, `minus-one`, `max-integer`, `min-integer`, `empty-string`, `long-string`, `non-ascii-string` and `numeric-string`. |
 
 For example, if a request about a closed file times out while the server keeps running with
 its output open, D4 records `closed:unanswered`. If lspcheck sees the process exit or its output
@@ -177,8 +180,13 @@ the next request is allowed. A missing reply counts only if lspcheck delivered t
 and could inspect the whole wait. R1 and R2 can also establish a server exit before the follow-up
 request could be written.
 
-A new cause on a `MUST` check such as L4 or D6 fails CI by default. New D4, L1, L3, L5, R1 and R2
-causes appear in the summary by default and affect the exit status with `--strict`.
+For R4, `numeric-string` means the request with ID `"7"` got no matching reply. The code alone
+cannot tell you whether the server converted the ID to a number or ignored the request. R4 omits
+requests it couldn't deliver and waits during which it might have missed the reply.
+
+A new cause on a `MUST` check such as [F1](comparison-inputs.md#why-gopls-results-vary) fails CI
+by default. A new cause on a `SHOULD` or `POLICY` check appears in the summary by default and
+affects the exit status with `--strict`.
 
 When both verdicts are `FAIL`, any cause absent from the baseline counts as one **new failure** for
 that check. If every current cause was already present, the failure is **known**, even if some

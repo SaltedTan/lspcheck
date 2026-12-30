@@ -36,7 +36,7 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D4, D6, L1, L3, L4 and R2 in both formats. Comparisons show the
+The development build adds causes for D4, D6, F1, L1, L3, L4, L6, L7, R2 and R4 in both formats. Comparisons show the
 recorded causes when a check first fails and any additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
@@ -285,10 +285,11 @@ by something missed while lspcheck was waiting for it.
 
 lspcheck times what it missed as spans, from the arrival of the first byte it couldn't inspect to the moment it knew
 it had missed them, so a frame that began before a wait and ended after it still counts for that wait. Reading stops,
-too, when stdout is still open as cleanup stops waiting for its end: anything sent from then on went unread. A header
-section the server followed with no body before ending its stream itself fails F1 but loses nothing, since a message
-would have been in the body. Some losses are
-found only later: a frame still arriving when a verdict is reached may turn out to be cut short when the stream ends.
+too, when stdout is still open as cleanup stops waiting for its end: anything sent from then on went unread.
+If the server ends stdout after the header and before sending any of the promised body, F1 fails.
+That frame cannot have held a reply, so it leaves the wait window complete. J1, J2, J5, J7 and K2
+still need to inspect every frame to pass. See the [gopls example](comparison-inputs.md#why-gopls-results-vary).
+Some losses appear later. A frame still arriving when a verdict is reached may turn out to be cut short when the stream ends.
 So every `PASS` and `NOT EXERCISED` that relied on nothing being missed in a window is checked again at the end of its
 scenario, once the server's output has been read to the end, and becomes `ERROR` if something missed falls in that
 window. A missing response is checked the same way and becomes `ERROR` rather than `FAIL`. A failure lspcheck saw
@@ -886,13 +887,16 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   D6 collects all observed count and containment violations across the documents and mutation
   scenarios, including findings beyond the examples shown in the detail. If the text has been
   evicted, only the entry count can contribute a cause.
+  F1 records each distinct kind of framing problem across all scenarios. A frame that cleanup
+  may have cut short contributes no cause.
   J2 collects every unmatched reply it blames. An early reply remains early even if the request
   gets a separate answer later. J5 inspects all independent fields of each rejected envelope.
   J4 and L5 distinguish a wrong reply from an unanswered request. Each J4 cause identifies the
   ordinary or `$/` request. L1 can also record a reply to the notification independently of the
   request's outcome. L3 distinguishes the second `initialize` from the plain request that
   follows a valid error. L4 records a premature exit only after a valid reply and a confirmed
-  process exit. Each records a single cause.
+  process exit. L6 and L7 each record a wrong exit status or a process still running after
+  the deadline. If the final evidence makes the timeout inconclusive, the cause is discarded.
   R1 can record a wrong reply to the malformed body and a failure to
   serve the next request in the same run. R2 records a single cause. It only sends the plain
   probe after a well-formed error. If stdout closes, R2 waits up to `--exit-timeout` for the
@@ -900,6 +904,8 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   exit status already available because a child may still have stdout open.
   A missing reply counts only after the session ends and lspcheck knows it inspected the whole
   wait for that request. A wrong reply seen directly stands even if another reply could have been missed.
+  R4 applies that rule to each delivered request separately. Codes name the fixed probes,
+  so a response ID provided by the server never becomes a cause.
   K1 collects distinct methods from the final request outcomes, after late replies and possible
   withdrawals have been considered. It combines failures from the capabilities and mutation scenarios.
   Only the capabilities scenario supplies method coverage. The mutation scenario samples requests,
