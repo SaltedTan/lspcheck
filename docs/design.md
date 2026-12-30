@@ -36,7 +36,7 @@ v0.11.0 records K1 failures by method and compares
 v0.12.0 records [failure causes](regression-comparison.md#failure-causes) for J4, L5 and R1 in full
 reports and portable baselines. The CI example pins this release and shows how to
 [upgrade an existing baseline](../examples/ci/README.md#upgrade-to-v0120).
-The development build adds causes for D6, L1 and R2 in both formats. Comparisons show the
+The development build adds causes for D4, D6, L1, L3, L4 and R2 in both formats. Comparisons show the
 recorded causes when a check first fails and any additional causes when it fails again.
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 See the [changelog](../CHANGELOG.md) for changes by release.
@@ -160,6 +160,10 @@ the server sent no requests or lspcheck sent none after completing an answer.
 | L7 | SHOULD | `exit` without `shutdown` ends it with status 1. A process that already exited before lspcheck sent `exit` leaves L7 not exercised, as L6. |
 | L8 | POLICY | End of stdin without `exit`, after `initialize`, ends the process within the exit deadline, with any status (prevents orphaned servers). |
 | L9 | POLICY | After exit no descendant remains. Profiles can allow named long-lived daemons. Where lspcheck can't see an escape through `setsid`/double fork whose parent has exited (macOS), a pass says so in its detail; where it can't confirm one found through its living parent (macOS), the check is `error`. |
+
+If lspcheck cannot determine whether the server is running after a valid `shutdown` reply, L4
+and L6 report `ERROR`. A wrong reply still fails L4. A confirmed premature exit leaves L6
+unexercised because lspcheck had no chance to send `exit`.
 
 While it waits for the process to exit after `exit`, lspcheck keeps reading and answers the server's requests: a
 server may read `exit` but handle it only once a request it sent just before is answered (gopls does this with the
@@ -876,6 +880,9 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   [Run settings](../src/compare/inputs.rs) come from the effective configuration after resolving defaults
   and overrides. Their [warnings](regression-comparison.md#run-settings) are advisory. See the
   [release measurements](comparison-inputs.md) for changes that can occur on the same server binary.
+  D4 records the first unsuccessful request. If the process exits or closes its output on
+  `didClose`, the next write may succeed or fail. Both paths record `closed:server-lost` when
+  D4 fails. A child can keep the pipe open, so D4 checks for an available exit status at timeout.
   D6 collects all observed count and containment violations across the documents and mutation
   scenarios, including findings beyond the examples shown in the detail. If the text has been
   evicted, only the entry count can contribute a cause.
@@ -883,7 +890,10 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   gets a separate answer later. J5 inspects all independent fields of each rejected envelope.
   J4 and L5 distinguish a wrong reply from an unanswered request. Each J4 cause identifies the
   ordinary or `$/` request. L1 can also record a reply to the notification independently of the
-  request's outcome. R1 can record a wrong reply to the malformed body and a failure to
+  request's outcome. L3 distinguishes the second `initialize` from the plain request that
+  follows a valid error. L4 records a premature exit only after a valid reply and a confirmed
+  process exit. Each records a single cause.
+  R1 can record a wrong reply to the malformed body and a failure to
   serve the next request in the same run. R2 records a single cause. It only sends the plain
   probe after a well-formed error. If stdout closes, R2 waits up to `--exit-timeout` for the
   process status without extending the reply window. If a request times out, R2 checks for an

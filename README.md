@@ -112,10 +112,14 @@ The [development build](CONTRIBUTING.md#run-your-first-check) shows recorded cau
 [first fails](docs/regression-comparison.md#worked-example). For example, `duplicate-reply` on J2
 means the server answered the same request twice.
 
-It also tracks D6, L1 and R2. If a server used to return too few selection ranges and now returns
-a parent range that excludes its child, `compare` flags a new D6 failure and exits 1.
-If the server used to accept invalid parameters and now exits, `compare` reports a new R2 failure.
-Use `--strict` to make that `POLICY` failure affect the exit status.
+It also tracks D4, D6, L1, L3, L4 and R2. For example, a server might start exiting immediately
+after a valid `shutdown` reply. Even if L4 already failed because the old server gave a wrong reply,
+`compare` flags the new cause (`premature-exit`) and exits 1. If lspcheck can't determine whether
+the process exited after a valid reply, L4 and L6 report `ERROR`.
+
+For a `POLICY` check such as D4, use `--strict` to make a new failure affect the exit status.
+The [server upgrade examples](docs/comparison-inputs.md#method-coverage-and-document-requests)
+show what happens when a request about a closed document goes unanswered.
 
 Since v0.11.0, K1 tracks failures by method. If an advertised completion request starts returning
 `MethodNotFound`, CI catches it even when hover already failed K1. If the server stops advertising

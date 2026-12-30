@@ -121,8 +121,9 @@ enum Cmd {
     /// Invalid or incompatible inputs exit 2. For comparable reports, a new
     /// MUST failure exits 1 even if coverage is incomplete. Otherwise lost
     /// coverage or an inconclusive run exits 2. Known failures are allowed.
-    /// For D6, J2, J4, J5, K1, K2, L1, L5, R1 and R2, a new cause counts
-    /// as a new failure even when the check already failed in the baseline.
+    /// For D4, D6, J2, J4, J5, K1, K2, L1, L3, L4, L5, R1 and R2, a new
+    /// cause counts as a new failure even if the check already failed in
+    /// the baseline.
     Compare {
         /// Reviewed full report or portable baseline made by this version.
         #[arg(value_name = "BASELINE.json")]

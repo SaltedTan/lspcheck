@@ -11,13 +11,23 @@ are ready to rerun the reference server and export a new baseline with the next 
   baseline. Missing methods make the comparison incomplete even if K1 passes on the rest.
   Both runs must record at least one method. The default and `--strict` behaviour are unchanged.
 - `lspcheck compare` detects new [failure causes](docs/regression-comparison.md#failure-causes)
-  on three more checks. D6 identifies which selection range rule failed. L1 tracks replies to
+  on six more checks. D4 identifies the unanswered request and whether the server exited or
+  closed its output. L3 distinguishes a second `initialize` from the probe that follows it.
+  L4 distinguishes a wrong or missing `shutdown` reply from an exit after a valid reply.
+  D6 identifies which selection range rule failed. L1 tracks replies to
   pre-initialisation notifications separately from wrong or missing answers to requests.
   R2 distinguishes an unexpected result, a malformed reply, silence and a server exit. It also
   identifies whether the failure occurred on the invalid request or the follow-up probe.
-- A new D6 cause fails CI by default. New L1 and R2 causes appear in the comparison and fail CI
-  with `--strict`. The verdict rules are unchanged. Rerun the reference server and export a fresh
-  portable baseline to record the new codes.
+- A new D6 or L4 cause fails CI by default. New D4, L1, L3 and R2 causes affect the exit
+  status with `--strict`. Rerun the reference server and export a fresh portable baseline to
+  record the new codes.
+
+### Fixed
+
+- If process inspection fails after a valid `shutdown` reply, L4 and L6 now report `ERROR`.
+  Previously L4 could wrongly report an early exit and L6 could appear unexercised.
+  An observed wrong reply still fails L4.
+- D4 now shows the server's exit status when a child keeps the output pipe open until timeout.
 
 ### Changed
 
