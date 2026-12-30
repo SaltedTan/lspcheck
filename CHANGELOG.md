@@ -50,6 +50,9 @@ Two full reports from the same older version can still be compared.
 
 ### Documentation
 
+- The [quick start](README.md#quick-start) now includes a demo you can run with npm, explains
+  why a failed check can exit 0 and shows how to replay the same exchange. The
+  [profile guide](docs/profiles.md) includes a Go project you can run from a single TOML file.
 - The [gopls example](docs/comparison-inputs.md#why-gopls-results-vary) explains how an unfinished
   frame can prevent baseline export and why D1 coverage can vary on the same server release.
 - The [GitHub Actions example](examples/ci/README.md) and the [direct CI step](README.md#in-ci)

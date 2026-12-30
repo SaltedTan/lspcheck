@@ -41,7 +41,8 @@ Comparisons show the recorded causes when a check first fails and additional cau
 CI can [require the same K1 methods](regression-comparison.md#k1-method-coverage) in the next run.
 The development build also adds experimental [mutation minimisation](source-mutations.md#step-8)
 for a reproduced M1 exit or K1 `MethodNotFound` reply.
-See the [changelog](../CHANGELOG.md) for changes by release.
+For usage, see [running checks](running-checks.md) and [server profiles](profiles.md).
+The [changelog](../CHANGELOG.md) lists changes by release.
 
 ## Purpose
 A command-line tool that starts **any** language server binary over stdio and checks that it speaks the protocol
@@ -715,7 +716,7 @@ After a failed probe, R1 waits up to `--exit-timeout` for the server to exit bef
 stdin can precede the process's exit status, especially on Windows.
 
 R3 runs in `large-document` after initialization. It writes `lspcheck-large.txt` into the scenario workspace and
-opens it as `plaintext`; [usage](../README.md#use) documents the size option and default. Once the full `didOpen` is
+opens it as `plaintext`. The [robustness guide](running-checks.md#robustness) documents the size option and default. Once the full `didOpen` is
 delivered, lspcheck sends a plain request and waits up to `--startup-timeout`. The server may accept or refuse the
 document; it must answer the probe. An incomplete `didOpen` is `ERROR`. A probe lspcheck couldn't deliver is also
 `ERROR` unless an observed exit establishes a failure. A delivered probe that goes unanswered fails only when
@@ -762,7 +763,7 @@ After successful initialization, all four robustness scenarios and `capabilities
 | M3 | POLICY | Once the clean text is restored, the server's answers about it return to those it gave before the mutations. |
 
 These belong to the opt-in `mutation` scenario of [seeded source mutation](source-mutations.md), which owns their
-verdict rules, scenario selection and implementation status. See the [README](../README.md#profiles) for usage.
+verdict rules, scenario selection and implementation status. See [source mutation](running-checks.md#source-mutation) for usage.
 
 With `--mutate --minimize`, lspcheck finishes ordinary isolation first, then tries to shorten one
 case. It reuses the mutation scenario with a subset of the original edits and requests. Each trial
@@ -770,9 +771,9 @@ runs in a fresh workspace. Only the main run contributes to checks, comparison i
 The [matching rules and budgets](source-mutations.md#step-8) also apply to the three confirmations.
 
 ## Profiles (optional TOML)
-Profiles are implemented in `src/profile.rs`; the [README](../README.md#profiles) owns the supported profile example,
-command and timeout precedence, path rules, and common usage. This section records implementation details. The documents scenario still uses its [plain-text probe documents](#documents-and-positions);
-mutation seed selection is defined in the [mutation schema](source-mutations.md#profile-schema).
+The [profile guide](profiles.md) covers the TOML fields, command and timeout precedence, path rules and examples.
+This section describes the implementation in `src/profile.rs`. The documents scenario still uses its [plain-text probe documents](#documents-and-positions).
+The [mutation schema](source-mutations.md#profile-schema) defines seed selection.
 The [example profile catalogue](../examples/profiles/README.md) lists the available
 servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/README.md) documents which it runs.
 
@@ -867,8 +868,8 @@ servers and their prerequisites; the [stock-server matrix](../ci/stock-servers/R
   line records the settings, and replay answers `workspace/configuration` from it. `initializationOptions` and the
   `didChangeConfiguration` are in the recorded bytes. Replay's own timeouts are still its flags; it doesn't read
   profiles.
-- **`[mutation]`**: see the [README](../README.md#profiles) for usage and the
-  [mutation reference](source-mutations.md#profile-schema) for validation.
+- The [usage guide](running-checks.md#source-mutation) shows how to run a mutation case.
+  The [mutation reference](source-mutations.md#profile-schema) defines how lspcheck validates `[mutation]`.
 
 ## Report
 - [`lspcheck baseline REFERENCE.json --output BASELINE.json`](portable-baselines.md) projects a reviewed
